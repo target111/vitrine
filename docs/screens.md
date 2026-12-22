@@ -25,7 +25,8 @@ Return a `Screen` from a handler and vitrine renders it: a button press edits th
 | Call | Does |
 |---|---|
 | `delivery.render(update, screen)` | What a returned screen does: edit for button presses, reply otherwise. `fresh=True` always sends a new message. |
-| `delivery.send(chat_id, screen)` | Sends to any chat, for workers and notifications |
+| `delivery.send(chat_id, screen)` | Sends to any chat |
+| `delivery.try_send(chat_id, screen)` | The same for loops over many chats, in workers and notifications: waits out flood control, and logs any other Telegram error and returns `None` instead of raising |
 | `delivery.edit(message, screen)` | Edits a given message into the screen |
 | `screen.render(update, context)` | Shortcut for `delivery.render` |
 
@@ -33,8 +34,9 @@ Return a `Screen` from a handler and vitrine renders it: a button press edits th
 
 - **Text and media switches.** Telegram can't edit a text message into a photo, or between some media kinds. vitrine sends the new message first and then deletes the old one, so a failure never leaves the user with nothing.
 - **Media kinds.** Photo, video, animation, document, audio, voice, video note and sticker are all detected on existing messages. Build media with `Photo(...)`, `Video(...)`, `Animation(...)`, `Document(...)`, `Audio(...)` or `Voice(...)` from bytes, a `Path` or a URL, or pass a `file_id`.
-- **Upload caching.** Uploads are cached by content hash and re-sent by `file_id`. If Telegram rejects a cached `file_id`, the file is uploaded once more and the cache is updated. The default cache lives in memory; pass `Bot(file_ids=...)` with your own `FileIdCache` (`get`/`set`) to keep it in Redis or a database.
+- **Upload caching.** Uploads are cached by media kind and content hash and re-sent by `file_id`. If Telegram rejects a cached `file_id`, the file is uploaded once more and the cache is updated. The default cache lives in memory; pass `Bot(file_ids=...)` with your own `FileIdCache` (`get`/`set`) to keep it in Redis or a database.
 - **Unchanged edits.** Telegram's "message is not modified" error is ignored.
+- **Forum topics.** A reply or a replacement goes to the topic of the message it answers. `extra={"message_thread_id": ...}` sends it elsewhere.
 
 ## Screen fields
 
@@ -47,7 +49,7 @@ Return a `Screen` from a handler and vitrine renders it: a button press edits th
 | `reply_keyboard` | A `ReplyKeyboard`, see below |
 | `parse_mode` | For plain-string text that already contains markup |
 | `link_preview` | `False` by default |
-| `extra` | Extra keyword arguments for PTB's send and edit calls |
+| `extra` | Extra keyword arguments for PTB's send and edit calls. Options only a send takes, such as `disable_notification`, are left out when the screen is rendered as an edit |
 
 `Button(text, callback=..., url=..., style=...)` takes either typed callback data, see [Callbacks](https://github.com/target111/vitrine/blob/main/docs/callbacks.md), or a URL. `style` colors the button on clients that support it: `"primary"`, `"success"` or `"danger"`.
 

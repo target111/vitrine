@@ -23,5 +23,6 @@ async def reconcile_payments(
 
     for order in await gateway.poll_confirmations(pending):
         product = await catalog.get(order.sku)
-        await delivery.send(order.chat_id, views.order_confirmed(order, product))
+        # try_send: one buyer who blocked the bot mustn't cost the others theirs
+        await delivery.try_send(order.chat_id, views.order_confirmed(order, product))
         audit("order.confirmed", order=order.id, chat=order.chat_id)

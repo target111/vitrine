@@ -76,7 +76,8 @@ def build_bot() -> Bot:
     @bot.on_startup
     async def ready(delivery):
         for admin_id in ADMIN_IDS:
-            await delivery.send(admin_id, Screen(text="🟢 Shop bot started."))
+            # an admin who never opened the bot can't be messaged: carry on
+            await delivery.try_send(admin_id, Screen(text="🟢 Shop bot started."))
 
     return bot
 

@@ -5,7 +5,8 @@ plain data — constructible and unit-testable with no ``Update`` and no I/O.
 
 :class:`Delivery` turns screens into Telegram calls three ways:
 
-- ``send(chat_id, screen)`` — proactive send to any chat (workers, notifications)
+- ``send(chat_id, screen)`` — proactive send to any chat; ``try_send`` is the same
+  for loops over many chats, where one failure mustn't end the loop
 - ``edit(message, screen)`` — edit-in-place, robust across content-type changes
 - ``render(update, screen)`` — the ergonomic path: edits when the update came
   from an inline button, replies otherwise
@@ -23,16 +24,21 @@ Robustness rules implemented here:
 - reply keyboards (:class:`ReplyKeyboard`) only ride on sends — Telegram cannot
   attach them via ``edit_*`` — so editing into a screen that carries one
   becomes a replace (new message first, then delete)
+- replies and replacements stay in the forum topic they answer
+- options in ``Screen.extra`` that only a send takes are left out of edits
 """
 
 from __future__ import annotations
 
+import inspect
 import logging
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
+from telegram import Bot as TelegramBot
 from telegram import (
     InlineKeyboardButton,
     InlineKeyboardMarkup,
@@ -52,6 +58,7 @@ from telegram.constants import KeyboardButtonStyle
 from telegram.error import BadRequest, TelegramError
 
 from .callbacks import CallbackData
+from .flood import with_flood_control
 from .markdown import Node
 from .media import FileIdCache, InMemoryFileIdCache, content_key
 
@@ -238,6 +245,27 @@ _INPUT_MEDIA = {
     "audio": InputMediaAudio,
 }
 
+
+def _params(*methods: Callable[..., Any]) -> frozenset[str]:
+    return frozenset(name for m in methods for name in inspect.signature(m).parameters)
+
+
+_SEND_PARAMS = _params(
+    TelegramBot.send_message,
+    *(getattr(TelegramBot, method) for method, _ in _SEND_METHODS.values()),
+)
+_EDIT_MEDIA_PARAMS = _params(TelegramBot.edit_message_media)
+
+# Screen.extra serves sends and edits alike, so an edit leaves out what only a
+# send takes (disable_notification, ...); a name neither knows still raises.
+_NOT_FOR_TEXT_EDITS = _SEND_PARAMS - _params(TelegramBot.edit_message_text)
+_NOT_FOR_MEDIA_EDITS = _SEND_PARAMS - _EDIT_MEDIA_PARAMS
+
+#: send options that an edit takes on the InputMedia object (has_spoiler, ...)
+_INPUT_MEDIA_OPTIONS = {
+    kind: _params(cls) - _EDIT_MEDIA_PARAMS for kind, cls in _INPUT_MEDIA.items()
+}
+
 # animation must be checked before document: Telegram sets both on GIF messages
 _DETECT_ORDER = (
     "animation",
@@ -267,7 +295,10 @@ class Media:
             raise ValueError("Media needs a source or a file_id")
 
     def cache_key(self) -> str | None:
-        return content_key(self.source) if self.source is not None else None
+        """Per kind: Telegram won't send a photo's ``file_id`` as a document."""
+        if self.source is None:
+            return None
+        return f"{self.kind}:{content_key(self.source)}"
 
 
 def Photo(source: bytes | str | Path | None = None, **kw: Any) -> Media:
@@ -304,6 +335,19 @@ def media_kind(message: Message | None) -> str | None:
             return kind
 
     return None
+
+
+def _topic_of(message: Any, screen: Screen) -> dict[str, Any]:
+    """Send arguments that keep an answer to ``message`` in its forum topic.
+
+    Outside a topic ``message_thread_id`` is only a reply chain, which can't be
+    sent to. A thread the screen names itself wins.
+    """
+    if "message_thread_id" in screen.extra:
+        return {}
+    if not getattr(message, "is_topic_message", None):
+        return {}
+    return {"message_thread_id": message.message_thread_id}
 
 
 def _harvest_file_id(message: Message, kind: str) -> str | None:
@@ -462,6 +506,19 @@ class Delivery:
 
         return await self._send_text(chat_id, screen, **extra)
 
+    async def try_send(self, chat_id: int, screen: Screen, **extra: Any) -> Message | None:
+        """``send`` for loops over many chats; returns None if Telegram refused.
+
+        Flood control is waited out. Any other Telegram error -- the user blocked
+        the bot, the chat is gone -- is logged instead of raised, so the chats
+        after this one still get theirs.
+        """
+        try:
+            return await with_flood_control(partial(self.send, chat_id, screen, **extra))
+        except TelegramError as exc:
+            logger.warning("could not send to chat %s: %s", chat_id, exc)
+            return None
+
     async def render(
         self, update: Update, screen: Screen, *, fresh: bool = False
     ) -> Message:
@@ -475,7 +532,8 @@ class Delivery:
         if chat is None:
             raise ValueError("update has no chat to deliver to")
 
-        return await self.send(chat.id, screen)
+        topic = _topic_of(update.effective_message, screen)
+        return await self.send(chat.id, screen, **topic)
 
     async def edit(self, message: Message, screen: Screen, **extra: Any) -> Message:
         """Edit ``message`` into ``screen``, replacing it when Telegram can't edit.
@@ -532,7 +590,11 @@ class Delivery:
         )
 
     def _edit_text_kwargs(self, screen: Screen, extra: dict[str, Any]) -> dict[str, Any]:
-        kwargs = {**screen.extra, **extra}
+        kwargs = {
+            name: value
+            for name, value in {**screen.extra, **extra}.items()
+            if name not in _NOT_FOR_TEXT_EDITS
+        }
         if screen.rich is None:
             return {
                 "link_preview_options": LinkPreviewOptions(
@@ -635,14 +697,24 @@ class Delivery:
         assert media is not None
         input_media_cls = _INPUT_MEDIA[media.kind]
         text, parse_mode = screen.content(self.markdown_version)
+        options: dict[str, Any] = {}  # for the InputMedia
+        kwargs: dict[str, Any] = {}  # for the edit call
+        for name, value in {**screen.extra, **extra}.items():
+            if name in _INPUT_MEDIA_OPTIONS[media.kind]:
+                options[name] = value
+            elif name not in _NOT_FOR_MEDIA_EDITS:
+                kwargs[name] = value
+        if media.filename:
+            options["filename"] = media.filename
+        options.update(caption=text, parse_mode=parse_mode)
 
         async def attempt(input_: Any) -> Message:
             result = await self.bot.edit_message_media(
                 chat_id=message.chat_id,
                 message_id=message.message_id,
-                media=input_media_cls(media=input_, caption=text, parse_mode=parse_mode),
+                media=input_media_cls(media=input_, **options),
                 reply_markup=screen.markup(),
-                **{**screen.extra, **extra},
+                **kwargs,
             )
             return result if isinstance(result, Message) else message
 
@@ -670,7 +742,7 @@ class Delivery:
 
     async def _replace(self, message: Message, screen: Screen) -> Message:
         """Content-type transition: send the replacement first, then delete."""
-        new_message = await self.send(message.chat_id, screen)
+        new_message = await self.send(message.chat_id, screen, **_topic_of(message, screen))
         try:
             await self.bot.delete_message(
                 chat_id=message.chat_id, message_id=message.message_id

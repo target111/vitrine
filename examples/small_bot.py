@@ -342,7 +342,7 @@ async def uptime_pusher(delivery):
     minutes = int((time.monotonic() - STARTED_AT) / 60)
     screen = Screen(text=Md().line("⏱ Bot uptime: ", bold(f"{minutes} min")))
     for chat_id in list(SUBSCRIBERS):
-        await delivery.send(chat_id, screen)
+        await delivery.try_send(chat_id, screen)  # some may have blocked the bot
 
 
 # --------------------------------------------------------------------- errors

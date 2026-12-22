@@ -137,7 +137,7 @@ Each user has at most one conversation per chat, and starting one cancels the pr
 @bot.worker(every=60)
 async def send_reminders(reminders, delivery):
     for reminder in await reminders.due():
-        await delivery.send(reminder.chat_id, Screen(text=reminder.text))
+        await delivery.try_send(reminder.chat_id, Screen(text=reminder.text))
 ```
 
 [Workers & lifecycle](https://github.com/target111/vitrine/blob/main/docs/workers.md)

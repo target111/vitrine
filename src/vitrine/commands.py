@@ -35,15 +35,14 @@ import inspect
 import json
 import logging
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
-from datetime import timedelta
 from functools import partial
 from typing import Any, Protocol, runtime_checkable
 
 from telegram import BotCommand, BotCommandScopeChat, BotCommandScopeDefault
-from telegram.error import RetryAfter
 
 from .args import ArgSpec, type_label, usage_string
 from .auth import guard_roles, is_admin_only, needs_principal
+from .flood import with_flood_control
 from .markdown import Md, code
 from .ratelimit import throttle_spec
 from .routing import Registration, split_docstring
@@ -277,27 +276,6 @@ class InMemoryMenuStore:
         self._data.pop(chat_id, None)
 
 
-#: attempts per API call when Telegram answers with RetryAfter (flood control)
-_MAX_ATTEMPTS = 3
-
-
-async def _with_flood_control(call: Callable[[], Awaitable[Any]]) -> Any:
-    """Run one Bot API call, waiting out Telegram's RetryAfter a few times."""
-    for attempt in range(1, _MAX_ATTEMPTS + 1):
-        try:
-            return await call()
-        except RetryAfter as exc:
-            if attempt == _MAX_ATTEMPTS:
-                raise
-            delay = exc.retry_after
-            seconds = (
-                delay.total_seconds() if isinstance(delay, timedelta) else float(delay)
-            )
-            logger.info("flood control: retrying menu write in %.1fs", seconds)
-            await asyncio.sleep(seconds)
-    raise AssertionError("unreachable")
-
-
 class CommandMenus:
     """Reconciles Telegram's per-chat command menus with the app's scopes.
 
@@ -347,7 +325,7 @@ class CommandMenus:
                     self._seed |= set(await resolve_chats(self._seed_source))
                 writes = set(desired)
                 deletes = (set(published) | self._seed) - writes
-                await _with_flood_control(
+                await with_flood_control(
                     partial(tg_bot.set_my_commands, default, scope=BotCommandScopeDefault())
                 )
                 self._seed_source = None  # consumed: this sync will complete
@@ -368,7 +346,7 @@ class CommandMenus:
                     self._seed.discard(chat_id)
                     continue
                 try:
-                    await _with_flood_control(
+                    await with_flood_control(
                         partial(
                             tg_bot.set_my_commands,
                             desired[chat_id],
@@ -392,7 +370,7 @@ class CommandMenus:
 
             for chat_id in sorted(deletes):
                 try:
-                    await _with_flood_control(
+                    await with_flood_control(
                         partial(
                             tg_bot.delete_my_commands,
                             scope=BotCommandScopeChat(chat_id=chat_id),

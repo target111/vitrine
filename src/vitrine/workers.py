@@ -5,7 +5,7 @@ Two shapes, one decorator::
     @bot.worker(every=30)                     # periodic job
     async def reconcile(order_service, delivery):
         for order in await order_service.stale():
-            await delivery.send(order.chat_id, order_screen(order))
+            await delivery.try_send(order.chat_id, order_screen(order))
 
     @bot.worker()                             # long-running supervised loop
     async def chain_watcher(feed, delivery):

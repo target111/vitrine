@@ -31,7 +31,7 @@ from vitrine import Screen
 @bot.worker(every=30)  # runs again 30 seconds after each run finishes
 async def reconcile(orders, delivery):
     for order in await orders.confirmed():
-        await delivery.send(order.chat_id, Screen(text=f"Order {order.id} confirmed."))
+        await delivery.try_send(order.chat_id, Screen(text=f"Order {order.id} confirmed."))
 
 
 @bot.worker()  # a long-running loop
@@ -40,7 +40,7 @@ async def watch_feed(feed, delivery):
         ...
 ```
 
-- Workers get injection like handlers: providers, `bot` and `delivery`. There is no `update` or `context`, since a worker doesn't run for an update. Use `delivery.send(chat_id, screen)` to message users.
+- Workers get injection like handlers: providers, `bot` and `delivery`. There is no `update` or `context`, since a worker doesn't run for an update. Use `delivery.try_send(chat_id, screen)` to message users in a loop: it waits out flood control and returns `None`, with a log line, when Telegram refuses a chat (the user blocked the bot, say). `delivery.send` raises instead, which would crash the worker and restart its loop from the first user.
 - They start after the startup hooks and are cancelled cleanly when the bot stops.
 - A worker that raises is logged and restarted with exponential backoff, capped at `backoff_max` seconds (default 60).
 

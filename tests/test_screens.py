@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 from conftest import FakeQuery, make_message, make_update
 from telegram.constants import KeyboardButtonStyle
-from telegram.error import BadRequest
+from telegram.error import BadRequest, RetryAfter
 
+from vitrine import Bot
+from vitrine.callbacks import CallbackData
 from vitrine.markdown import Md, bold
-from vitrine.screens import Button, Photo, Screen, media_kind
+from vitrine.screens import Button, Document, Photo, Screen, media_kind
+from vitrine.testing import TestClient
 
 
 def test_screen_is_a_value_object_no_update_needed():
@@ -163,3 +168,142 @@ async def test_edit_falls_back_to_replace_on_hard_failure(delivery, fake_bot):
 
     methods = [name for name, _ in fake_bot.calls]
     assert methods == ["edit_message_text", "send_message", "delete_message"]
+
+
+async def test_send_only_options_are_left_out_of_edits(delivery, fake_bot):
+    """One view serves a command (send) and a button (edit)."""
+    extra = {"disable_notification": True, "protect_content": True, "read_timeout": 5}
+    await delivery.send(1, Screen(text="v", extra=extra))
+    await delivery.edit(make_message(text="old"), Screen(text="v", extra=extra))
+
+    assert fake_bot.calls_to("send_message")[0]["protect_content"] is True
+    edit = fake_bot.calls_to("edit_message_text")[0]
+    assert edit["read_timeout"] == 5
+    assert "disable_notification" not in edit and "protect_content" not in edit
+
+
+async def test_media_options_reach_a_media_edit(delivery, fake_bot):
+    screen = Screen(
+        media=Photo(b"new", filename="cat.png"),
+        extra={"has_spoiler": True, "disable_notification": True},
+    )
+    await delivery.edit(make_message(photo=True), screen)
+
+    edit = fake_bot.calls_to("edit_message_media")[0]
+    assert edit["media"].has_spoiler is True
+    assert edit["media"].media.filename == "cat.png"
+    assert "has_spoiler" not in edit and "disable_notification" not in edit
+
+
+async def test_a_misspelled_option_still_raises():
+    bot = Bot(token="123:TEST")
+
+    @bot.callback(GoCB)
+    async def go():
+        return Screen(text="x", extra={"disable_notifcation": True})
+
+    errors = []
+
+    @bot.on_error(TypeError)
+    async def failed(error):
+        errors.append(str(error))
+
+    async with TestClient(bot) as client:
+        await client.bot.delivery.send(42, Screen(text="menu"))
+        await client.press(GoCB())
+
+    assert len(errors) == 1 and "disable_notifcation" in errors[0]
+
+
+async def test_a_file_id_is_cached_per_media_kind(delivery, fake_bot):
+    await delivery.send(1, Screen(media=Photo(b"same-bytes")))
+    await delivery.send(1, Screen(media=Document(b"same-bytes")))
+
+    assert isinstance(fake_bot.calls_to("send_document")[0]["document"], bytes)
+
+
+# --------------------------------------------------------------- forum topics
+
+
+class GoCB(CallbackData, prefix="screens_go"):
+    pass
+
+
+FORUM = {"id": -100, "type": "supergroup", "title": "Forum", "is_forum": True}
+
+
+def in_forum(message: dict[str, Any], **fields: Any) -> dict[str, Any]:
+    return {"message_id": 5, "date": 1, "chat": FORUM, **message, **fields}
+
+
+@pytest.mark.parametrize(
+    ("fields", "extra", "thread"),
+    [
+        ({"message_thread_id": 77, "is_topic_message": True}, {}, 77),
+        # in a plain group it is only a reply chain, which can't be sent to
+        ({"message_thread_id": 77}, {}, None),
+        (
+            {"message_thread_id": 77, "is_topic_message": True},
+            {"message_thread_id": 9},
+            9,
+        ),
+    ],
+)
+async def test_a_reply_stays_in_its_topic(fields, extra, thread):
+    bot = Bot(token="123:TEST")
+
+    @bot.message()
+    async def reply():
+        return Screen(text="hi", extra=extra)
+
+    user = {"id": 1, "is_bot": False, "first_name": "U"}
+    async with TestClient(bot) as client:
+        (call,) = await client.feed(
+            {"message": in_forum({"from": user, "text": "x"}, **fields)}
+        )
+
+    assert call.params.get("message_thread_id") == thread
+
+
+async def test_a_replacement_stays_in_its_topic():
+    bot = Bot(token="123:TEST")
+
+    @bot.callback(GoCB)
+    async def go():
+        return Screen(media=Photo(b"png"))
+
+    message = in_forum({"text": "menu"}, message_thread_id=77, is_topic_message=True)
+    query = {
+        "id": "1",
+        "from": {"id": 1, "is_bot": False, "first_name": "U"},
+        "chat_instance": "c",
+        "data": GoCB().pack(),
+        "message": message,
+    }
+    async with TestClient(bot) as client:
+        calls = await client.feed({"callback_query": query})
+
+    assert [c.method for c in calls][:2] == ["sendPhoto", "deleteMessage"]
+    assert calls[0].params["message_thread_id"] == 77
+
+
+# --------------------------------------------------------------- try_send
+
+
+async def test_one_blocked_user_does_not_end_the_loop():
+    async with TestClient(Bot(token="123:TEST")) as client:
+        client.telegram.fail(
+            "sendMessage", "Forbidden: bot was blocked by the user", code=403
+        )
+        delivery = client.bot.delivery
+        sent = [await delivery.try_send(chat, Screen(text="hi")) for chat in (1, 2)]
+
+    assert sent[0] is None
+    assert sent[1] is not None and sent[1].chat_id == 2
+
+
+async def test_try_send_waits_out_flood_control(delivery, fake_bot):
+    fake_bot.fail_once("send_message", RetryAfter(0))
+
+    assert await delivery.try_send(1, Screen(text="hi")) is not None
+    assert len(fake_bot.calls_to("send_message")) == 2
