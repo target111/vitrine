@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 from conftest import FakeQuery, make_message, make_update
+from telegram import LinkPreviewOptions
 from telegram.constants import KeyboardButtonStyle
 from telegram.error import BadRequest, RetryAfter
 
@@ -180,6 +181,19 @@ async def test_send_only_options_are_left_out_of_edits(delivery, fake_bot):
     edit = fake_bot.calls_to("edit_message_text")[0]
     assert edit["read_timeout"] == 5
     assert "disable_notification" not in edit and "protect_content" not in edit
+
+
+async def test_link_preview_options_in_extra_replace_link_preview():
+    options = LinkPreviewOptions(url="https://example.com")
+    screen = Screen(text="v", extra={"link_preview_options": options})
+    async with TestClient(Bot(token="123:TEST")) as client:
+        message = await client.bot.delivery.send(1, screen)
+        await client.bot.delivery.edit(message, screen)
+        calls = client.requests[-2:]
+
+    assert [call.method for call in calls] == ["sendMessage", "editMessageText"]
+    for call in calls:
+        assert call.params["link_preview_options"] == {"url": "https://example.com"}
 
 
 async def test_media_options_reach_a_media_edit(delivery, fake_bot):

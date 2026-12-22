@@ -572,8 +572,7 @@ class Delivery:
         return await self.bot.send_message(
             chat_id=chat_id,
             reply_markup=screen.reply_markup(),
-            **self._text_kwargs(screen),
-            **{**screen.extra, **extra},
+            **{**self._text_kwargs(screen), **screen.extra, **extra},
         )
 
     async def _send_rich(self, chat_id: int, screen: Screen, **extra: Any) -> Message:

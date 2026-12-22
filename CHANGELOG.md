@@ -32,7 +32,10 @@ Notable changes to vitrine. The format follows
   was never used.
 - **Breaking:** packing callback data that wouldn't decode again, such as a
   list field, raises `CallbackDataError` instead of producing a button that is
-  always expired.
+  always expired. So does a value that would come back as another type: an
+  `int` in an `int | str` field used to reach the handler as a string.
+- Raising `BannedError` from a handler answers a button press but no longer
+  replies to a message, so a banned user can't make the bot spam a group.
 - `FileIdCache` keys start with the media kind. A persistent cache re-uploads
   each file once.
 
@@ -45,6 +48,8 @@ Notable changes to vitrine. The format follows
   `protect_content`, ...) no longer raise when the screen is rendered as an
   edit, and media options (`has_spoiler`, a `filename`, ...) apply to media
   edits.
+- `link_preview_options` in `Screen.extra` replaces the screen's `link_preview`
+  setting; it raised on sends and edits alike.
 - `@throttle` counted handlers with the same function name in different modules
   as one.
 - The same bytes sent as a photo and then as a document no longer reuse the
