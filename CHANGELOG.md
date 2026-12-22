@@ -12,6 +12,51 @@ Notable changes to vitrine. The format follows
   up to 32768 characters, with headings, lists, tables and formatting inside
   code. Text and rich messages edit into each other in place, and
   `vitrine.testing` understands both.
+- `delivery.try_send(chat_id, screen)` for loops over many chats: waits out
+  flood control, and logs a chat Telegram refuses instead of raising. With
+  `send`, one user who blocked the bot crashed the worker, which then started
+  over and messaged everyone before them again.
+- `ExpiredButtonError`: `@bot.on_error` can now replace the "This button has
+  expired." answer.
+
+### Changed
+
+- The build checks everything that is injected, not only handlers: error
+  handlers, workers, lifecycle hooks, the auth resolver, and the parameters of
+  every provider they reach. A typo or a circular dependency there used to
+  surface at runtime and now fails the build. A provider that relies on a name
+  only a middleware sets needs a default provider of that name, as handlers do.
+- Registering a provider under a name vitrine supplies itself (`state`, `bot`,
+  the principal's name, ...) raises `ConfigurationError`; it was never used.
+- Packing callback data that wouldn't decode again, such as a list field,
+  raises `CallbackDataError` instead of producing a button that is always
+  expired.
+- `FileIdCache` keys start with the media kind. A persistent cache re-uploads
+  each file once.
+
+### Fixed
+
+- A newline after a command or between its arguments counts as a separator;
+  `/note\nbuy milk` lost its first word.
+- Screens sent from a forum topic stay in it instead of going to General.
+- `Screen.extra` options that only a send takes (`disable_notification`,
+  `protect_content`, ...) no longer raise when the screen is rendered as an
+  edit, and media options (`has_spoiler`, a `filename`, ...) apply to media
+  edits.
+- `@throttle` counted handlers with the same function name in different modules
+  as one.
+- The same bytes sent as a photo and then as a document no longer reuse the
+  photo's `file_id`.
+- Markdown: italics next to or inside italics or underline rendered markup
+  Telegram rejects or misreads, a style nested in itself switched itself off,
+  and a backslash in user text wasn't escaped, so it could disable the escape
+  after it.
+- Sync generator providers yield their value and run their cleanup; handlers
+  received the generator object.
+- `@bot.on_error(BannedError)` runs when the ban gate stops a caller.
+- The last registration of a provider name wins; a value always beat a factory.
+- A positional callback field set to `None` keeps it when its default is
+  something else.
 
 ## [0.5.0] - 2026-10-28
 
