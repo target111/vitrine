@@ -2,7 +2,14 @@
 
 from __future__ import annotations
 
-from conftest import FakeQuery, make_context, make_dispatch, make_message, make_update
+from conftest import (
+    FakeMessage,
+    FakeQuery,
+    make_context,
+    make_dispatch,
+    make_message,
+    make_update,
+)
 
 from vitrine.args import Arg, Greedy
 from vitrine.exceptions import UserFacingError
@@ -265,3 +272,62 @@ async def test_the_expired_button_answer_can_be_replaced(fake_bot):
     edit = fake_bot.calls_to("edit_message_text")[0]
     assert edit["text"] == "Out of date, send /start."
     assert query.answers == [(None, False)]  # the spinner stops all the same
+
+
+async def test_an_error_handler_gets_the_event_of_an_expired_button(fake_bot):
+    from test_callbacks import MenuCB
+
+    from vitrine.exceptions import UserFacingError
+
+    dispatch = make_dispatch(fake_bot)
+    seen = []
+
+    @dispatch.errors.on(UserFacingError)
+    async def refused(event, data):
+        seen.append((event.handler_name, event.data, data))
+
+    async def handler(data): ...
+
+    reg = Registration(kind="callback", fn=handler, name="menu", cb_model=MenuCB)
+    query = FakeQuery(data="t_menu:shop:BOOM")
+    await dispatch.run(reg, make_update(query=query), make_context(fake_bot))
+
+    assert seen == [("menu", None, None)]
+
+
+async def test_middleware_sees_the_decoded_data(fake_bot):
+    from test_callbacks import MenuCB
+
+    seen = []
+
+    async def spy(event, call_next):
+        seen.append(event.data)
+        return await call_next(event)
+
+    async def handler(data): ...
+
+    reg = Registration(
+        kind="callback", fn=handler, name="menu", cb_model=MenuCB, middlewares=[spy]
+    )
+    query = FakeQuery(data=MenuCB(section="shop").pack())
+    await make_dispatch(fake_bot).run(reg, make_update(query=query), make_context(fake_bot))
+
+    assert seen == [MenuCB(section="shop")]
+
+
+async def test_an_expired_button_too_old_to_answer_posts_nothing(fake_bot):
+    from telegram.error import BadRequest
+    from test_callbacks import MenuCB
+
+    class OldQuery(FakeQuery):
+        async def answer(self, *args, **kwargs):
+            raise BadRequest("Query is too old")
+
+    async def handler(data): ...
+
+    reg = Registration(kind="callback", fn=handler, name="menu", cb_model=MenuCB)
+    message = FakeMessage(text="menu")
+    update = make_update(query=OldQuery(data="t_menu:shop:BOOM"), message=message)
+    await make_dispatch(fake_bot).run(reg, update, make_context(fake_bot))
+
+    assert message.replies == []

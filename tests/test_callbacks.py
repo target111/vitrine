@@ -232,6 +232,30 @@ def test_a_payload_that_would_not_decode_is_rejected_at_pack_time():
         RawCB(blob=b"x").pack()
 
 
+@pytest.mark.parametrize("keyed", [False, True])
+def test_a_value_that_would_come_back_as_a_string_is_rejected(keyed):
+    class UnionCB(CallbackData, prefix=f"t_union_{keyed}", keyed=keyed):
+        v: int | str | list[int]
+
+    for value in (5, [1, 2]):
+        with pytest.raises(CallbackDataError, match="would come back"):
+            UnionCB(v=value).pack()
+    assert UnionCB.unpack(UnionCB(v="5").pack()) == UnionCB(v="5")
+
+
+def test_an_unvalidated_value_may_come_back_as_its_declared_type():
+    class Kind(Enum):
+        GIFT = "gift"
+
+    class LooseCB(CallbackData, prefix="t_loose"):
+        kind: Kind = "gift"
+        day: date = "2026-01-02"
+        ratio: float = 1
+
+    decoded = LooseCB.unpack(LooseCB().pack())
+    assert (decoded.kind, decoded.day) == (Kind.GIFT, date(2026, 1, 2))
+
+
 def test_plain_value_types_round_trip():
     class Kind(Enum):
         GIFT = "gift"

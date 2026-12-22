@@ -131,12 +131,24 @@ class CallbackData(BaseModel):
                 f"{type(self).__name__} can't be read back from its callback data; "
                 f"does a field hold more than one plain value? {exc}"
             ) from exc
-        if decoded != self and decoded._encode() != packed:
+        if decoded != self and decoded != self._validated():
             raise CallbackDataError(
                 f"{self!r} would come back from its callback data as {decoded!r}"
             )
 
         return packed
+
+    def _validated(self) -> Self:
+        """This payload with every field as its type declares it.
+
+        pydantic leaves defaults and assigned values as written, so a date field
+        may hold a string and still rightly come back as a date.
+        """
+        values = {name: getattr(self, name) for name in type(self).model_fields}
+        try:
+            return type(self).model_validate({**values, **(self.model_extra or {})})
+        except ValidationError:
+            return self
 
     def _encode(self) -> str:
         return self._pack_keyed() if self.__keyed__ else self._pack_positional()

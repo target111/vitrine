@@ -577,14 +577,16 @@ class Delivery:
         self, chat_id: int, rich: Rich, screen: Screen, **extra: Any
     ) -> Message:
         # PTB 22.8 (Bot API 10.0) has no send_rich_message: call the endpoint raw
+        options = {**screen.extra, **extra}
+        api_kwargs = options.pop("api_kwargs", None) or {}
         return await self.bot.do_api_request(
             "sendRichMessage",
             api_kwargs={
                 "chat_id": chat_id,
                 "rich_message": rich.to_api(),
                 "reply_markup": screen.reply_markup(),
-                **screen.extra,
-                **extra,
+                **options,
+                **api_kwargs,
             },
             return_type=Message,
         )

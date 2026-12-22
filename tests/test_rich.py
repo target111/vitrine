@@ -71,6 +71,19 @@ async def test_delivery_send_returns_a_message():
         assert message.chat_id == 7 and message.message_id
 
 
+async def test_api_kwargs_reach_telegram_on_sends_and_edits():
+    screen = Screen(rich=Rich(html="x"), extra={"api_kwargs": {"new_option": 1}})
+    async with TestClient(build_bot()) as client:
+        message = await client.bot.delivery.send(7, screen)
+        await client.bot.delivery.edit(message, screen)
+        calls = client.requests[-2:]
+
+    assert methods(calls) == ["sendRichMessage", "editMessageText"]
+    for call in calls:
+        assert call.params["new_option"] == 1
+        assert "api_kwargs" not in call.params
+
+
 async def test_text_edits_into_rich_in_place():
     async with TestClient(build_bot()) as client:
         await client.send("/text")

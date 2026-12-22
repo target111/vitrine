@@ -25,7 +25,7 @@ from typing import Any, TypeVar
 
 from telegram.error import TelegramError
 
-from .exceptions import BannedError, UsageError, UserFacingError
+from .exceptions import BannedError, ExpiredButtonError, UsageError, UserFacingError
 from .injection import Invocation, Providers, resolve_kwargs
 from .markdown import Md, code
 from .screens import Screen
@@ -36,8 +36,14 @@ ErrorHandler = Callable[..., Awaitable[Any]]
 H = TypeVar("H", bound=ErrorHandler)
 
 
-async def _answer_or_reply(update: Any, text: str, *, show_alert: bool = False) -> None:
-    """Lightweight fallback UX when a handler doesn't render a screen."""
+async def _answer_or_reply(
+    update: Any, text: str, *, show_alert: bool = False, fallback: bool = True
+) -> None:
+    """Lightweight fallback UX when a handler doesn't render a screen.
+
+    ``fallback=False`` drops the text when a button press can't be answered (it
+    is too old), rather than posting it to the chat.
+    """
     query = getattr(update, "callback_query", None) if update else None
     if query is not None:
         try:
@@ -45,6 +51,8 @@ async def _answer_or_reply(update: Any, text: str, *, show_alert: bool = False) 
             return
         except TelegramError as exc:
             logger.debug("could not answer callback query: %s", exc)
+            if not fallback:
+                return
 
     message = getattr(update, "effective_message", None) if update else None
     if message is not None:
@@ -122,14 +130,22 @@ class ErrorRegistry:
 
         @self.on(UserFacingError)
         async def user_facing(error: UserFacingError, update: Any) -> None:
-            await _answer_or_reply(update, error.message, show_alert=error.show_alert)
+            await _answer_or_reply(
+                update,
+                error.message,
+                show_alert=error.show_alert,
+                # only of interest to whoever pressed, not to the whole chat
+                fallback=not isinstance(error, ExpiredButtonError),
+            )
 
         @self.on(BannedError)
         async def banned(error: BannedError, update: Any) -> None:
-            # only presses: replying to a banned user's every message would let
-            # them make the bot spam a group
+            # only presses, and never as a message: replying to a banned user
+            # would let them make the bot spam a group
             if getattr(update, "callback_query", None) is not None:
-                await _answer_or_reply(update, error.message, show_alert=error.show_alert)
+                await _answer_or_reply(
+                    update, error.message, show_alert=error.show_alert, fallback=False
+                )
 
         @self.on(UsageError)
         async def usage(error: UsageError, update: Any) -> Screen | None:

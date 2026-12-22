@@ -217,17 +217,16 @@ class Dispatch:
         chain = compose([*self.middlewares, *reg.middlewares], core)
         status = "ok"
         try:
-            # Decode typed callback data first: malformed/stale data must fail safely.
-            if reg.cb_model is not None:
-                inv.data = self._decode(reg, reg.cb_model, update)
             inv.event = Event(
                 update=update,
                 context=context,
                 handler_name=reg.name,
-                data=inv.data,
                 state=state,
                 extras=inv.extras,  # shared: middleware extras become injectable
             )
+            # after the event, which error handlers may inject: stale data raises
+            if reg.cb_model is not None:
+                inv.data = inv.event.data = self._decode(reg, reg.cb_model, update)
             await chain(inv.event)
         except _Drop:
             status = "throttled"

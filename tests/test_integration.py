@@ -400,6 +400,23 @@ async def test_the_ban_gate_stops_banned_callers():
         assert sent_texts(await client.send("/ping")) == ["pong"]
 
 
+async def test_a_ban_is_never_announced_to_the_chat():
+    """A press from before a restart is too old to answer; the bot used to post
+    the ban as a message instead."""
+
+    async def resolve(update):
+        return "mallory"
+
+    bot = make_bot(auth=Auth(resolve, name="user", is_banned=lambda u: True))
+
+    async with TestClient(bot) as client:
+        await client.bot.delivery.send(client.chat_id, Screen(text="menu"))
+        client.telegram.fail("answerCallbackQuery", "Bad Request: query is too old")
+        calls = await client.press(PickCB(n=1))
+
+    assert [c.method for c in calls] == ["answerCallbackQuery"]
+
+
 async def test_the_ban_gates_answer_can_be_replaced():
     async def resolve(update):
         return "mallory"
