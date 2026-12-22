@@ -27,7 +27,16 @@ Telegram limits `callback_data` to 64 bytes; packing a payload that is too long 
 
 ## Stale and corrupt buttons
 
-Buttons stay in old messages for as long as the chat exists. If a pressed button's data no longer matches its model, for example after a field was renamed, vitrine answers the press with "This button has expired." and logs a warning, instead of raising inside your handler.
+Buttons stay in old messages for as long as the chat exists. If a pressed button's data no longer matches its model, for example after a field was renamed, vitrine answers the press with "This button has expired." and logs a warning, instead of raising inside your handler. To change the text or show a screen instead, handle `ExpiredButtonError`:
+
+```python
+from vitrine import ExpiredButtonError
+
+
+@bot.on_error(ExpiredButtonError)
+async def expired():
+    return Screen(text="That menu is out of date. Send /start for a new one.")
+```
 
 ## Wire formats
 

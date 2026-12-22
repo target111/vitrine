@@ -45,6 +45,13 @@ class UsageError(UserFacingError):
         self.hint = hint
 
 
+class ExpiredButtonError(UserFacingError):
+    """A pressed button's data no longer decodes: it is stale or corrupt."""
+
+    def __init__(self, message: str = "This button has expired.") -> None:
+        super().__init__(message)
+
+
 class AuthError(UserFacingError):
     """Base class for identity/permission failures."""
 

@@ -243,3 +243,25 @@ async def test_handlers_sharing_a_name_are_throttled_apart(fake_bot):
             )
 
     assert ran == ["orders", "users"]
+
+
+async def test_the_expired_button_answer_can_be_replaced(fake_bot):
+    from test_callbacks import MenuCB
+
+    from vitrine.exceptions import ExpiredButtonError
+
+    dispatch = make_dispatch(fake_bot)
+
+    @dispatch.errors.on(ExpiredButtonError)
+    async def expired():
+        return Screen(text="Out of date, send /start.")
+
+    async def handler(data): ...
+
+    reg = Registration(kind="callback", fn=handler, name="menu", cb_model=MenuCB)
+    query = FakeQuery(data="t_menu:shop:BOOM", message=make_message(text="menu"))
+    await dispatch.run(reg, make_update(query=query), make_context(fake_bot))
+
+    edit = fake_bot.calls_to("edit_message_text")[0]
+    assert edit["text"] == "Out of date, send /start."
+    assert query.answers == [(None, False)]  # the spinner stops all the same

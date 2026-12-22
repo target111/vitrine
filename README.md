@@ -66,7 +66,7 @@ async def session(db):  # providers can depend on other providers
 async def list_orders(update, session): ...
 ```
 
-A parameter nothing can supply fails at startup, not when a user hits it. [Dependency injection](https://github.com/target111/vitrine/blob/main/docs/dependency-injection.md)
+A parameter nothing can supply fails at startup, not when a user hits it, however deep in the providers it is. [Dependency injection](https://github.com/target111/vitrine/blob/main/docs/dependency-injection.md)
 
 **Command arguments.** Arguments are declared with `Arg[T]`, and everything else is injected. Bad input gets a usage line back:
 

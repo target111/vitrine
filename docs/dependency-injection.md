@@ -60,6 +60,8 @@ def clock():
 
 A factory can be sync or async, and it can be a generator or async generator: the part after `yield` runs as cleanup, like FastAPI dependencies. Factories declare their own parameters, which are resolved the same way.
 
+A name has one provider: registering it again, as a value or a factory, replaces it, which is how a test swaps in a fake. Names vitrine supplies itself (`update`, `state`, ..., and the principal's) can't be providers and raise `ConfigurationError`.
+
 `Depends(fn)` uses a factory for one parameter without registering it:
 
 ```python
@@ -79,7 +81,7 @@ Workers and lifecycle hooks get a fresh scope per call.
 
 ## Checked at startup
 
-`bot.build()` (and so `bot.run()`) checks every handler's parameters. A name that no provider, framework value or argument can supply is a build error that names the handler and the parameter, instead of a failure the first time a user triggers it.
+`bot.build()` (and so `bot.run()`) checks the parameters of every handler, error handler, worker, lifecycle hook and the auth resolver, and those of the providers they use, at any depth. A name that no provider, framework value or argument can supply is a build error that names the function and the parameter, instead of a failure the first time a user triggers it. So is a circular dependency.
 
 Annotations on injected parameters are documentation, not a contract. Duck-typed stand-ins are fine, and test suites rely on that. But an annotation that provably disagrees with its provider, such as `count: int` against a provider annotated to return `str`, would otherwise show up later as an `AttributeError` deep inside a handler. The build reports these on the `vitrine.build` logger. Only what a subclass check can settle is reported: protocols, generics, unions, unannotated factories and names imported only under `TYPE_CHECKING` are left alone, and an `int` where a `float` is expected is fine.
 

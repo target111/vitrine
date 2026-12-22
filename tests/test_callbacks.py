@@ -10,7 +10,6 @@ import pytest
 from conftest import FakeQuery, make_context, make_dispatch, make_update
 
 from vitrine.callbacks import CallbackData, decode
-from vitrine.dispatch import EXPIRED_BUTTON_TEXT
 from vitrine.exceptions import CallbackDataError
 from vitrine.routing import Registration
 
@@ -92,7 +91,7 @@ async def test_malformed_data_fails_safely_at_dispatch(fake_bot):
 
     assert result is None
     assert calls == []
-    assert query.answers[0][0] == EXPIRED_BUTTON_TEXT
+    assert query.answers[0][0] == "This button has expired."
 
 
 async def test_decoded_data_injected(fake_bot):

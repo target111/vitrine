@@ -74,4 +74,4 @@ Guards are not the same as command scopes. A scope decides who sees a command in
 
 ## Bans
 
-With `is_banned` set, bans are checked bot-wide before any handler in any group runs. A banned user's updates stop there; a banned user pressing a button gets an alert saying they are banned. If the resolver itself fails during that check, the error is logged and the update continues to the handlers.
+With `is_banned` set, bans are checked bot-wide before any handler in any group runs. A banned user's updates stop there; a banned user pressing a button gets an alert saying they are banned, and their messages are ignored. `@bot.on_error(BannedError)` replaces that and runs for every update from a banned user, messages included. If the resolver itself fails during that check, the error is logged and the update continues to the handlers.

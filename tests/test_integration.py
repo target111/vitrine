@@ -10,11 +10,12 @@ from vitrine import (
     Bot,
     CallbackData,
     Conversation,
+    Depends,
     Router,
     Screen,
     requires_principal,
 )
-from vitrine.exceptions import ConfigurationError
+from vitrine.exceptions import BannedError, ConfigurationError
 from vitrine.testing import FakeTelegram, TestClient, sent_texts
 
 
@@ -397,6 +398,163 @@ async def test_the_ban_gate_stops_banned_callers():
     async with TestClient(bot) as client:
         assert sent_texts(await client.send("/ping", user_id=666, chat_id=666)) == []
         assert sent_texts(await client.send("/ping")) == ["pong"]
+
+
+async def test_the_ban_gates_answer_can_be_replaced():
+    async def resolve(update):
+        return "mallory"
+
+    bot = make_bot(auth=Auth(resolve, name="user", is_banned=lambda u: True))
+
+    @bot.on_error(BannedError)
+    async def banned(user):
+        return Screen(text=f"Appeal at example.com, {user}.")
+
+    @bot.command("ping")
+    async def ping(): ...
+
+    async with TestClient(bot) as client:
+        assert sent_texts(await client.send("/ping")) == ["Appeal at example.com, mallory."]
+        calls = await client.press(PickCB(n=1))
+
+    assert [c.method for c in calls] == ["editMessageText", "answerCallbackQuery"]
+
+
+async def test_a_failing_ban_answer_still_stops_the_caller():
+    async def resolve(update):
+        return "mallory"
+
+    bot = make_bot(auth=Auth(resolve, name="user", is_banned=lambda u: True))
+    ran = []
+
+    @bot.on_error(BannedError)
+    async def banned():
+        return Screen(text="Go away.")
+
+    @bot.command("ping")
+    async def ping():
+        ran.append(1)
+
+    async with TestClient(bot) as client:
+        client.telegram.fail("sendMessage", "Bad Request: not enough rights")
+        await client.send("/ping")
+
+    assert ran == []
+
+
+# --------------------------------------------------------------- build checks
+
+
+def _provider(bot):
+    @bot.provide("session")
+    def session(databse): ...
+
+    @bot.provide("repo")
+    def repo(session): ...
+
+    @bot.command("x")
+    async def x(repo): ...
+
+
+def _depends(bot):
+    def token(databse): ...
+
+    @bot.command("x")
+    async def x(token=Depends(token)): ...
+
+
+def _error_handler(bot):
+    @bot.on_error(ValueError)
+    async def failed(error, databse): ...
+
+
+def _worker(bot):
+    @bot.worker(every=1)
+    async def poll(databse): ...
+
+
+def _startup(bot):
+    @bot.on_startup
+    async def warm(databse): ...
+
+
+def _shutdown(bot):
+    @bot.on_shutdown
+    async def close(databse): ...
+
+
+@pytest.mark.parametrize(
+    ("register", "who"),
+    [
+        (_provider, "provider 'session', needed by handler 'x'"),
+        (_depends, r"Depends\(token\), needed by handler 'x'"),
+        (_error_handler, "error handler 'failed'"),
+        (_worker, "worker 'poll'"),
+        (_startup, "lifecycle hook 'warm'"),
+        (_shutdown, "lifecycle hook 'close'"),
+    ],
+)
+def test_a_misspelled_service_fails_the_build_wherever_it_is(register, who):
+    bot = make_bot()
+    bot.provide_value("database", object())
+    register(bot)
+
+    with pytest.raises(ConfigurationError, match=f"{who}.*databse"):
+        bot.build()
+
+
+def test_a_misspelled_service_in_the_auth_resolver_fails_the_build():
+    async def resolve(update, databse): ...
+
+    with pytest.raises(ConfigurationError, match="Auth resolver.*databse"):
+        make_bot(auth=Auth(resolve)).build()
+
+
+def test_a_circular_dependency_fails_the_build():
+    bot = make_bot()
+    bot.provide("a")(lambda b: b)
+    bot.provide("b")(lambda a: a)
+
+    @bot.command("x")
+    async def x(a): ...
+
+    with pytest.raises(ConfigurationError, match="circular.*a -> b -> a"):
+        bot.build()
+
+
+def test_a_principal_that_needs_itself_fails_the_build():
+    async def resolve(session): ...
+
+    bot = make_bot(auth=Auth(resolve, name="user"))
+    bot.provide("session")(lambda user: user)
+
+    with pytest.raises(ConfigurationError, match="circular.*user -> session -> user"):
+        bot.build()
+
+
+async def test_providers_and_error_handlers_may_use_command_arguments():
+    """Something can supply them, so the build has nothing to object to."""
+    bot = make_bot()
+    bot.provide("order")(lambda order_id: f"order {order_id}")
+
+    @bot.command("refund")
+    async def refund(order_id: Arg[int], order):
+        raise LookupError(order)
+
+    @bot.on_error(LookupError)
+    async def missing(error, order_id):
+        return Screen(text=f"No {error} ({order_id})")
+
+    async with TestClient(bot) as client:
+        assert sent_texts(await client.send("/refund 7")) == ["No order 7 (7)"]
+
+
+def test_a_provider_cannot_take_the_principals_name():
+    async def resolve(update): ...
+
+    bot = make_bot(auth=Auth(resolve, name="user"))
+    with pytest.raises(ConfigurationError, match="'user' would never be used"):
+        bot.provide_value("user", object())
 
 
 # --------------------------------------------------------------- explicit args

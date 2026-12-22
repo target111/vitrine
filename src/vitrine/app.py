@@ -45,8 +45,13 @@ from .commands import CommandMenus, MenuStore, ScopeChats, resolve_chats
 from .conversations import Conversation, ConversationDispatcher
 from .dispatch import Dispatch
 from .errors import ErrorRegistry
-from .exceptions import ConfigurationError
-from .injection import Providers, resolve_kwargs, run_in_update_scope
+from .exceptions import BannedError, ConfigurationError
+from .injection import (
+    Providers,
+    check_dependencies,
+    resolve_kwargs,
+    run_in_update_scope,
+)
 from .media import FileIdCache, InMemoryFileIdCache
 from .middleware import Middleware
 from .ratelimit import RateLimiter
@@ -213,13 +218,18 @@ class Bot(Generic[P]):
     # -- providers ---------------------------------------------------------------
 
     def provide(self, name: str | Callable[..., Any] | None = None) -> Any:
-        """Register a provider: ``@bot.provide("db")`` or ``@bot.provide`` (fn name)."""
+        """Register a provider: ``@bot.provide("db")`` or ``@bot.provide`` (fn name).
+
+        Registering a name again, here or with ``provide_value``, replaces it.
+        """
         self._check_mutable()
         if callable(name):
+            self._check_provider_name(name.__name__)
             self.providers.register(name.__name__, name)
             return name
 
         def register(fn: F) -> F:
+            self._check_provider_name(name or fn.__name__)
             self.providers.register(name or fn.__name__, fn)
             return fn
 
@@ -228,7 +238,15 @@ class Bot(Generic[P]):
     def provide_value(self, name: str, value: Any) -> None:
         """Register a constant (a config object, a pool created at startup, ...)."""
         self._check_mutable()
+        self._check_provider_name(name)
         self.providers.register_value(name, value)
+
+    def _check_provider_name(self, name: str) -> None:
+        if self.auth is not None and name == self.auth.name:
+            raise ConfigurationError(
+                f"provider {name!r} would never be used: Auth supplies the principal "
+                f"under that name"
+            )
 
     # -- lifecycle ---------------------------------------------------------------
 
@@ -370,6 +388,7 @@ class Bot(Generic[P]):
             dispatch, [conv.build(dispatch, mws) for conv, mws in mounted]
         )
         self._conversations = conversations
+        self._check_callables(dispatch)
 
         def wire(regs: list[Registration]) -> list[tuple[BaseHandler, int]]:
             return [
@@ -390,6 +409,28 @@ class Bot(Generic[P]):
             *self.router.walk_raw(),
             (CallbackQueryHandler(_answer_stray), 0),
         ]
+
+    def _check_callables(self, dispatch: Dispatch) -> None:
+        """Everything injected that isn't a handler: same check, same moment."""
+        if self.auth is not None:
+            # on the stack: a provider the resolver needs can't need the principal
+            check_dependencies(
+                self.auth.resolver,
+                "the Auth resolver",
+                self.providers,
+                _stack=(self.auth.name,),
+            )
+        for hook in (*self._startup_hooks, *self._shutdown_hooks):
+            dispatch.check(f"lifecycle hook {hook.__name__!r}", hook)
+        for spec in self._worker_specs:
+            dispatch.check(f"worker {spec.name!r}", spec.fn)
+
+        # An error handler sees what the handler that failed was given, so any
+        # command's arguments (or an exit hook's reason) may be there for it.
+        given = {*dispatch.arg_names(), "reason"}
+        for handler in self.errors.handlers():
+            name = getattr(handler, "__name__", repr(handler))
+            dispatch.check(f"error handler {name!r}", handler, given)
 
     def _check_scopes(self, registrations: Sequence[Registration]) -> None:
         """A command scope ``scope_chats`` doesn't know is almost always a typo."""
@@ -471,25 +512,26 @@ class Bot(Generic[P]):
     async def _ban_gate(self, update: Any, context: Any) -> None:
         """Bot-wide ban enforcement, before any handler in any group."""
         assert self.auth is not None
-        inv = self._built().invocation("ban-gate", update, context)
+        dispatch = self._built()
+        inv = dispatch.invocation("ban-gate", update, context)
         try:
-            principal = await self.auth.resolve(inv, self.providers)
-        except Exception:
-            logger.exception("principal resolution failed in ban gate")
-            return
+            try:
+                principal = await self.auth.resolve(inv, self.providers)
+            except Exception:
+                logger.exception("principal resolution failed in ban gate")
+                return
+            if not self.auth.banned(principal):
+                return
+            try:
+                await self.errors.dispatch(BannedError(), inv, self.providers)
+            except Exception:  # whatever goes wrong, they stay banned
+                logger.exception("could not tell a banned caller")
+            if self.errors.customized(BannedError):  # the default answers itself
+                await dispatch.answer_query(update)
         finally:
             await inv.aclose()
 
-        if self.auth.banned(principal):
-            query = getattr(update, "callback_query", None)
-            if query is not None:
-                try:
-                    await query.answer(
-                        "You are banned from using this bot.", show_alert=True
-                    )
-                except Exception:  # noqa: BLE001
-                    pass
-            raise ApplicationHandlerStop
+        raise ApplicationHandlerStop
 
     async def startup(self) -> None:
         """Run startup hooks, start workers, and sync command menus in the background.

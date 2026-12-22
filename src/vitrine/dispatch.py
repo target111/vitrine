@@ -21,16 +21,16 @@ from telegram.error import TelegramError
 
 from .args import ArgSpec, build_arg_specs, parse_args
 from .auth import Auth, has_guards
-from .callbacks import CallbackDataError
+from .callbacks import CallbackData
 from .errors import ErrorRegistry
-from .exceptions import ConfigurationError
+from .exceptions import CallbackDataError, ConfigurationError, ExpiredButtonError
 from .injection import (
     Invocation,
     Providers,
     annotation_conflicts,
+    check_dependencies,
     join_update_scope,
     resolve_kwargs,
-    unresolvable_params,
 )
 from .logging import log_event
 from .middleware import Event, Middleware, compose
@@ -40,8 +40,6 @@ from .screens import Delivery, Screen
 
 logger = logging.getLogger("vitrine.update")
 build_logger = logging.getLogger("vitrine.build")
-
-EXPIRED_BUTTON_TEXT = "This button has expired."
 
 #: turns a handler's return value into the pipeline's result, inside the
 #: error-handled chain: the default renders a returned Screen
@@ -107,6 +105,24 @@ class Dispatch:
 
         return cached
 
+    def arg_names(self) -> set[str]:
+        """Every argument name some validated command declares."""
+        return {spec.name for specs in self._arg_specs.values() for spec in specs}
+
+    def check(
+        self,
+        who: str,
+        fn: Callable[..., Any],
+        extra_names: Iterable[str] = (),
+        *,
+        hint: str = "",
+    ) -> None:
+        """Build-time check: everything ``fn`` needs, at any depth, has a source."""
+        extra = set(extra_names)
+        if self.auth is not None:
+            extra.add(self.auth.name)
+        check_dependencies(fn, who, self.providers, extra_names=extra, hint=hint)
+
     def validate(self, reg: Registration, extra_names: Iterable[str] = ()) -> None:
         """Build-time check: every handler param must have a source.
 
@@ -128,17 +144,12 @@ class Dispatch:
         if self.auth:
             extra.add(self.auth.name)
 
-        bad = unresolvable_params(reg.fn, self.providers, extra_names=extra)
-        if bad:
-            hint = (
-                "; if it is a command argument, annotate it as Arg[...]"
-                if reg.kind == "command"
-                else ""
-            )
-            raise ConfigurationError(
-                f"handler {reg.name!r} declares parameter(s) {bad} that nothing can "
-                f"supply: not reserved, not a provider, not the principal{hint}"
-            )
+        hint = (
+            "; if it is a command argument, annotate it as Arg[...]"
+            if reg.kind == "command"
+            else ""
+        )
+        self.check(f"handler {reg.name!r}", reg.fn, extra, hint=hint)
 
         conflicts = annotation_conflicts(reg.fn, self.providers, skip=extra)
         if conflicts and self.strict_types:
@@ -177,27 +188,6 @@ class Dispatch:
         inv.state = state
         inv.extras.update(extras or {})
 
-        # Decode typed callback data first: malformed/stale data must fail safely.
-        if reg.cb_model is not None:
-            query = getattr(update, "callback_query", None)
-            raw = getattr(query, "data", None)
-            try:
-                inv.data = reg.cb_model.unpack(raw or "")
-            except CallbackDataError as exc:
-                logger.warning("stale/invalid callback data in %s: %s", reg.name, exc)
-                await self._answer_query(update, EXPIRED_BUTTON_TEXT)
-                await inv.aclose()
-                return None
-
-        event = Event(
-            update=update,
-            context=context,
-            handler_name=reg.name,
-            data=inv.data,
-            state=state,
-            extras=inv.extras,  # shared: middleware extras become injectable
-        )
-        inv.event = event
         handle_result = on_result or self._render_screen(update)
         produced: Any = None
 
@@ -227,7 +217,18 @@ class Dispatch:
         chain = compose([*self.middlewares, *reg.middlewares], core)
         status = "ok"
         try:
-            await chain(event)
+            # Decode typed callback data first: malformed/stale data must fail safely.
+            if reg.cb_model is not None:
+                inv.data = self._decode(reg, reg.cb_model, update)
+            inv.event = Event(
+                update=update,
+                context=context,
+                handler_name=reg.name,
+                data=inv.data,
+                state=state,
+                extras=inv.extras,  # shared: middleware extras become injectable
+            )
+            await chain(inv.event)
         except _Drop:
             status = "throttled"
         except Exception as exc:  # noqa: BLE001 - the error layer owns UX
@@ -236,7 +237,7 @@ class Dispatch:
         finally:
             await inv.aclose()
             if answer_query:
-                await self._answer_query(update)
+                await self.answer_query(update)
             user = getattr(update, "effective_user", None)
             chat = getattr(update, "effective_chat", None)
             log_event(
@@ -251,6 +252,15 @@ class Dispatch:
 
         return produced
 
+    @staticmethod
+    def _decode(reg: Registration, model: type[CallbackData], update: Any) -> CallbackData:
+        query = getattr(update, "callback_query", None)
+        try:
+            return model.unpack(getattr(query, "data", None) or "")
+        except CallbackDataError as exc:
+            logger.warning("stale/invalid callback data in %s: %s", reg.name, exc)
+            raise ExpiredButtonError() from exc
+
     def _render_screen(self, update: Any) -> ResultHandler:
         async def render(result: Any) -> Any:
             if isinstance(result, Screen):
@@ -260,13 +270,13 @@ class Dispatch:
         return render
 
     @staticmethod
-    async def _answer_query(update: Any, text: str | None = None) -> None:
+    async def answer_query(update: Any) -> None:
         """Stop the button spinner; harmless if already answered or expired."""
         query = getattr(update, "callback_query", None)
         if query is None:
             return
 
         try:
-            await query.answer(text)
+            await query.answer()
         except TelegramError as exc:
             logger.debug("answer_callback_query failed: %s", exc)

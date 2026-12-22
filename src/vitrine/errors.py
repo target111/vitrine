@@ -25,7 +25,7 @@ from typing import Any, TypeVar
 
 from telegram.error import TelegramError
 
-from .exceptions import UsageError, UserFacingError
+from .exceptions import BannedError, UsageError, UserFacingError
 from .injection import Invocation, Providers, resolve_kwargs
 from .markdown import Md, code
 from .screens import Screen
@@ -58,6 +58,7 @@ class ErrorRegistry:
     def __init__(self) -> None:
         self._handlers: dict[type[BaseException], ErrorHandler] = {}
         self._register_defaults()
+        self._defaults = dict(self._handlers)
 
     def on(self, exc_type: type[BaseException]) -> Callable[[H], H]:
         """Decorator: register (or override) UX for an exception type."""
@@ -67,6 +68,13 @@ class ErrorRegistry:
             return fn
 
         return register
+
+    def handlers(self) -> list[ErrorHandler]:
+        return list(self._handlers.values())
+
+    def customized(self, exc_type: type[BaseException]) -> bool:
+        """Whether the app replaced the built-in handler of this very type."""
+        return self._handlers.get(exc_type) is not self._defaults.get(exc_type)
 
     def find(self, error: BaseException) -> ErrorHandler | None:
         """Most specific registered handler wins, walking the MRO."""
@@ -115,6 +123,13 @@ class ErrorRegistry:
         @self.on(UserFacingError)
         async def user_facing(error: UserFacingError, update: Any) -> None:
             await _answer_or_reply(update, error.message, show_alert=error.show_alert)
+
+        @self.on(BannedError)
+        async def banned(error: BannedError, update: Any) -> None:
+            # only presses: replying to a banned user's every message would let
+            # them make the bot spam a group
+            if getattr(update, "callback_query", None) is not None:
+                await _answer_or_reply(update, error.message, show_alert=error.show_alert)
 
         @self.on(UsageError)
         async def usage(error: UsageError, update: Any) -> Screen | None:

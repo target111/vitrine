@@ -10,6 +10,7 @@ from conftest import make_context, make_dispatch, make_update
 from vitrine.auth import Auth, admin_only, requires, requires_principal
 from vitrine.exceptions import (
     BannedError,
+    ConfigurationError,
     InjectionError,
     NotAuthorizedError,
     NotRegisteredError,
@@ -20,6 +21,7 @@ from vitrine.injection import (
     Depends,
     Invocation,
     Providers,
+    all_or_nothing,
     resolve_kwargs,
     run_in_update_scope,
 )
@@ -91,6 +93,71 @@ async def test_generator_provider_cleanup():
     await inv.aclose()
 
     assert events == ["open", "use:SESSION", "close"]
+
+
+async def test_sync_generator_provider_cleanup():
+    events = []
+    providers = Providers()
+
+    def session():
+        events.append("open")
+        yield "SESSION"
+        events.append("close")
+
+    providers.register("session", session)
+
+    async def handler(session): ...
+
+    inv = Invocation(handler_name="h")
+    assert await resolve_kwargs(handler, inv, providers) == {"session": "SESSION"}
+    assert events == ["open"]
+
+    await inv.aclose()
+    assert events == ["open", "close"]
+
+
+async def test_a_failed_resolution_aborts_a_sync_generator_provider():
+    events = []
+    providers = Providers()
+
+    def session():
+        try:
+            yield "SESSION"
+            events.append("commit")
+        finally:
+            events.append("close")
+
+    providers.register("session", session)
+    inv = Invocation()
+
+    async def handler(session): ...
+
+    with pytest.raises(RuntimeError):
+        async with all_or_nothing(inv):
+            await resolve_kwargs(handler, inv, providers)
+            raise RuntimeError
+
+    assert events == ["close"]  # rolled back, not committed
+
+
+async def test_the_last_registration_of_a_name_wins():
+    providers = Providers()
+
+    async def handler(db): ...
+
+    providers.register_value("db", "real")
+    providers.register("db", lambda: "fake")
+    assert await resolve_kwargs(handler, Invocation(), providers) == {"db": "fake"}
+
+    providers.register_value("db", "real")
+    assert await resolve_kwargs(handler, Invocation(), providers) == {"db": "real"}
+
+
+def test_a_reserved_name_cannot_be_a_provider():
+    with pytest.raises(ConfigurationError, match="'state' would never be used"):
+        Providers().register_value("state", {})
+    with pytest.raises(ConfigurationError, match="'update' would never be used"):
+        Providers().register("update", lambda: None)
 
 
 def session_provider(events: list[str]):

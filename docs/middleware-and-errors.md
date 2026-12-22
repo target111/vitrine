@@ -45,7 +45,7 @@ async def hello(t):
     return Screen(text=t("hello"))
 ```
 
-The provider matters: handler parameters are checked when the bot is built, before any middleware has run, so a name only a middleware supplies would fail the build.
+The provider matters: parameters are checked when the bot is built, before any middleware has run, so a name only a middleware supplies would fail the build.
 
 A middleware that returns without calling `call_next` stops the handler from running. Inside a conversation, an entry stopped that way doesn't start a run.
 
@@ -82,7 +82,9 @@ These defaults are registered for you, and `@bot.on_error` replaces any of them:
 |---|---|
 | `UserFacingError` and subclasses | Its `message`: an answer to a button press (an alert if `show_alert=True`), otherwise a reply |
 | `UsageError` | The reason and the command's usage line |
-| `NotRegisteredError`, `NotAuthorizedError`, `BannedError` | A short alert explaining the refusal |
+| `NotRegisteredError`, `NotAuthorizedError` | A short alert explaining the refusal |
+| `BannedError` | An alert on a button press. Messages are ignored, so a banned user can't make the bot spam a group |
+| `ExpiredButtonError` | "This button has expired." |
 | `RateLimitedError` | A request to slow down, with how many seconds to wait |
 | `TelegramError` | "Telegram hiccuped. Please try again." (logged as a warning) |
 | anything else | "Something went wrong. Please try again." (logged with the traceback) |

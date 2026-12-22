@@ -9,8 +9,8 @@ name and the framework supplies it. Three sources, in priority order:
 3. registered providers (``bot.provide("db")(make_db)``).
 
 Provider factories may themselves declare parameters (resolved recursively),
-may be sync or async, and may be async *generators* — the part after ``yield``
-runs as cleanup, FastAPI-style::
+may be sync or async, and may be *generators* of either kind — the part after
+``yield`` runs as cleanup, FastAPI-style::
 
     @bot.provide("session")
     async def session(db):          # "db" comes from another provider
@@ -35,6 +35,9 @@ from collections.abc import (
     AsyncIterator,
     Awaitable,
     Callable,
+    Generator,
+    Iterable,
+    Iterator,
     Set,
 )
 from contextlib import asynccontextmanager
@@ -42,7 +45,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, get_args, get_origin
 
-from .exceptions import InjectionError
+from .exceptions import ConfigurationError, InjectionError
 
 if TYPE_CHECKING:
     from .auth import Auth
@@ -65,17 +68,32 @@ class Depends:
 
 
 class Providers:
-    """A flat, name-keyed provider registry. Deliberately not a container."""
+    """A flat, name-keyed provider registry. Deliberately not a container.
+
+    A name has one source, a value or a factory: registering it again replaces it.
+    """
 
     def __init__(self) -> None:
         self._factories: dict[str, Callable[..., Any]] = {}
         self._values: dict[str, Any] = {}
 
     def register(self, name: str, factory: Callable[..., Any]) -> None:
+        self._check_name(name)
+        self._values.pop(name, None)
         self._factories[name] = factory
 
     def register_value(self, name: str, value: Any) -> None:
+        self._check_name(name)
+        self._factories.pop(name, None)
         self._values[name] = value
+
+    @staticmethod
+    def _check_name(name: str) -> None:
+        if name in RESERVED_NAMES:
+            raise ConfigurationError(
+                f"provider {name!r} would never be used: the framework supplies that "
+                f"name itself"
+            )
 
     def __contains__(self, name: str) -> bool:
         return name in self._factories or name in self._values
@@ -302,6 +320,15 @@ class Invocation:
             await self.scope.release()
 
 
+async def _drive(gen: Generator[Any, None, None]) -> AsyncGenerator[Any, None]:
+    """A sync generator provider as an async one, so both clean up the same way."""
+    try:
+        for value in gen:
+            yield value
+    finally:
+        gen.close()  # aborted at the yield: its ``with`` blocks unwind now
+
+
 async def _call_factory(
     factory: Callable[..., Any],
     inv: Invocation,
@@ -309,14 +336,15 @@ async def _call_factory(
     stack: tuple[str, ...],
 ) -> Any:
     kwargs = await resolve_kwargs(factory, inv, providers, _stack=stack)
-    if inspect.isasyncgenfunction(factory):
+    sync_generator = inspect.isgeneratorfunction(factory)
+    if sync_generator or inspect.isasyncgenfunction(factory):
         if inv.scope.closed:
             # its cleanup would never run
             raise InjectionError(
                 f"cannot resolve {factory.__name__} for {inv.handler_name!r}: the "
                 f"update's dependency scope is closed (a task that outlived its update?)"
             )
-        agen = factory(**kwargs)
+        agen = _drive(factory(**kwargs)) if sync_generator else factory(**kwargs)
         value = await agen.__anext__()
         teardown = _Teardown(agen, factory.__name__)
         inv.scope.cleanups.append(teardown)
@@ -401,25 +429,66 @@ async def resolve_kwargs(
     return kwargs
 
 
-def unresolvable_params(
+def check_dependencies(
     fn: Callable[..., Any],
+    who: str,
     providers: Providers,
     *,
     extra_names: Set[str] = frozenset(),
-) -> list[str]:
-    """Build-time check: which params of ``fn`` have no possible source?"""
+    hint: str = "",
+    _stack: tuple[str, ...] = (),
+    _root: str | None = None,
+) -> None:
+    """Build-time check that :func:`resolve_kwargs` can supply ``fn``'s parameters.
+
+    Follows providers and ``Depends`` factories into their own parameters, as
+    resolution will, so a typo or a cycle three providers down fails the build
+    and not the first update that needs it. ``extra_names`` are whatever else
+    the caller will have in hand (command arguments, the principal, ...).
+    """
+    try:
+        params = inspect.signature(fn).parameters.values()
+    except (TypeError, ValueError) as exc:
+        raise ConfigurationError(
+            f"{who} has no signature to read its parameters from; wrap it in a function"
+        ) from exc
+
+    root = _root or who
     bad: list[str] = []
-    for param in inspect.signature(fn).parameters.values():
+    factories: list[tuple[str, str, Callable[..., Any]]] = []
+    for param in params:
         if param.kind in (param.VAR_POSITIONAL, param.VAR_KEYWORD):
             continue
-        if isinstance(param.default, Depends) or param.default is not param.empty:
-            continue
         name = param.name
-        if name in RESERVED_NAMES or name in extra_names or name in providers:
+        if isinstance(param.default, Depends):
+            factory = param.default.factory
+            label = f"Depends({getattr(factory, '__name__', '?')}), needed by {root},"
+            factories.append((name, label, factory))
+        elif name in _stack:
+            raise ConfigurationError(
+                f"circular dependency in {root}: {' -> '.join((*_stack, name))}"
+            )
+        elif name in RESERVED_NAMES or name in extra_names:
             continue
-        bad.append(name)
+        elif (found := providers.factory(name)) is not None:
+            factories.append((name, f"provider {name!r}, needed by {root},", found))
+        elif name not in providers and param.default is param.empty:
+            bad.append(name)
 
-    return bad
+    if bad:
+        raise ConfigurationError(
+            f"{who} declares parameter(s) {bad} that nothing can supply: not "
+            f"reserved, not a provider, not the principal{hint}"
+        )
+    for name, label, factory in factories:
+        check_dependencies(
+            factory,
+            label,
+            providers,
+            extra_names=extra_names,
+            _stack=(*_stack, name),
+            _root=root,
+        )
 
 
 # ---------------------------------------------------------------- annotation lint
@@ -456,12 +525,22 @@ def _resolve_lax(annotation: Any, owner: Callable[..., Any]) -> Any:
         return None
 
 
+_GENERATOR_TYPES = (
+    AsyncGenerator,
+    AsyncIterator,
+    AsyncIterable,
+    Generator,
+    Iterator,
+    Iterable,
+)
+
+
 def _factory_return_type(factory: Callable[..., Any]) -> type | None:
     """What a factory provably provides: its concrete return class, or None.
 
-    For an async generator the *yielded* type is what reaches the handler, so
-    the first argument of the ``AsyncGenerator``/``AsyncIterator`` annotation
-    is unwrapped; a bare or foreign return annotation proves nothing.
+    For a generator the *yielded* type is what reaches the handler, so the first
+    argument of the ``AsyncGenerator``/``Iterator``/... annotation is unwrapped;
+    a bare or foreign return annotation proves nothing.
     """
     try:
         annotation = inspect.signature(factory).return_annotation
@@ -471,8 +550,8 @@ def _factory_return_type(factory: Callable[..., Any]) -> type | None:
         return None
     annotation = _resolve_lax(annotation, factory)
 
-    if inspect.isasyncgenfunction(factory):
-        if get_origin(annotation) not in (AsyncGenerator, AsyncIterator, AsyncIterable):
+    if inspect.isasyncgenfunction(factory) or inspect.isgeneratorfunction(factory):
+        if get_origin(annotation) not in _GENERATOR_TYPES:
             return None
         args = get_args(annotation)
         annotation = args[0] if args else None
