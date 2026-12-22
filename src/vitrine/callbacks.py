@@ -48,6 +48,7 @@ SEP = ":"
 KEYED_SEP = "?"
 PAIR_SEP = "&"
 KV_SEP = "="
+NONE = "!"  # an explicit None in a positional payload; quoted values can't contain it
 MAX_LEN = 64  # Telegram's callback_data limit in bytes
 
 #: characters that would make a prefix ambiguous on the wire
@@ -110,8 +111,12 @@ class CallbackData(BaseModel):
     # -- encoding ---------------------------------------------------------------
 
     def pack(self) -> str:
-        """Encode to a compact ``callback_data`` string (<= 64 bytes)."""
-        packed = self._pack_keyed() if self.__keyed__ else self._pack_positional()
+        """Encode to a compact ``callback_data`` string (<= 64 bytes).
+
+        Raises :class:`CallbackDataError` if the result wouldn't decode back to
+        this payload: such a button would only ever answer "expired".
+        """
+        packed = self._encode()
 
         if len(packed.encode()) > MAX_LEN:
             raise CallbackDataError(
@@ -119,7 +124,22 @@ class CallbackData(BaseModel):
                 f"{len(packed.encode())} bytes (Telegram limit is {MAX_LEN}): {packed!r}"
             )
 
+        try:
+            decoded = self.unpack(packed)
+        except CallbackDataError as exc:
+            raise CallbackDataError(
+                f"{type(self).__name__} can't be read back from its callback data; "
+                f"does a field hold more than one plain value? {exc}"
+            ) from exc
+        if decoded != self and decoded._encode() != packed:
+            raise CallbackDataError(
+                f"{self!r} would come back from its callback data as {decoded!r}"
+            )
+
         return packed
+
+    def _encode(self) -> str:
+        return self._pack_keyed() if self.__keyed__ else self._pack_positional()
 
     def _encode_field(self, name: str, value: Any) -> str:
         # "" on the wire means omitted/None; an actual empty string would not
@@ -135,10 +155,14 @@ class CallbackData(BaseModel):
 
     def _pack_positional(self) -> str:
         parts = [self.__prefix__]
-        parts += [
-            self._encode_field(name, getattr(self, name))
-            for name in type(self).model_fields
-        ]
+        for name, field in type(self).model_fields.items():
+            value = getattr(self, name)
+            # "" decodes to the field's default, so any other None is spelled out
+            omissible = field.default is None and field.default_factory is None
+            if value is None and not omissible:
+                parts.append(NONE)
+            else:
+                parts.append(self._encode_field(name, value))
         return SEP.join(parts)
 
     def _pack_keyed(self) -> str:
@@ -189,8 +213,8 @@ class CallbackData(BaseModel):
         values: dict[str, Any] = {}
         for name, part in zip(field_names, raw_parts):
             if part == "":
-                continue  # empty -> omitted; pydantic applies the default / None
-            values[name] = urllib.parse.unquote(part)
+                continue  # empty -> omitted; pydantic applies the default
+            values[name] = None if part == NONE else urllib.parse.unquote(part)
 
         return values
 

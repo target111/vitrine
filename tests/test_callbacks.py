@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+from datetime import date
+from decimal import Decimal
+from enum import Enum
+
 import pytest
 from conftest import FakeQuery, make_context, make_dispatch, make_update
 
@@ -199,3 +203,45 @@ def test_keyed_inherited_from_abstract_base():
     assert Child(item="y").pack() == "t_kchild?item=y"
     assert Child().pack() == "t_kchild"
     assert Child.unpack("t_kchild") == Child()
+
+
+# ------------------------------------------------------------- payloads must decode
+
+
+@pytest.mark.parametrize("keyed", [False, True])
+def test_an_explicit_none_is_not_mistaken_for_the_default(keyed):
+    class PageCB(CallbackData, prefix=f"t_none_{keyed}", keyed=keyed):
+        page: int | None = 1
+        size: int | None  # required, nullable
+        note: str | None = None
+
+    original = PageCB(page=None, size=None)
+    assert PageCB.unpack(original.pack()) == original
+    assert PageCB.unpack(PageCB(size=2, note="!").pack()) == PageCB(size=2, note="!")
+
+
+def test_a_payload_that_would_not_decode_is_rejected_at_pack_time():
+    class PicksCB(CallbackData, prefix="t_picks"):
+        ids: list[int]
+
+    class RawCB(CallbackData, prefix="t_raw"):
+        blob: bytes
+
+    with pytest.raises(CallbackDataError, match="PicksCB can't be read back"):
+        PicksCB(ids=[1, 2]).pack()
+    with pytest.raises(CallbackDataError, match="would come back"):
+        RawCB(blob=b"x").pack()
+
+
+def test_plain_value_types_round_trip():
+    class Kind(Enum):
+        GIFT = "gift"
+
+    class RichCB(CallbackData, prefix="t_types"):
+        kind: Kind
+        day: date
+        price: Decimal
+        ratio: float = 1  # pydantic leaves a default as written: an int
+
+    original = RichCB(kind=Kind.GIFT, day=date(2026, 1, 2), price=Decimal("9.50"))
+    assert RichCB.unpack(original.pack()) == original

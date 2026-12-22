@@ -23,7 +23,7 @@ async def menu(data: MenuCB):  # the decoded payload is injected as `data`
     return Screen(text=f"{data.section}, page {data.page}")
 ```
 
-Telegram limits `callback_data` to 64 bytes; packing a payload that is too long raises `CallbackDataError` at once instead of failing at send time.
+Telegram limits `callback_data` to 64 bytes; packing a payload that is too long raises `CallbackDataError` at once instead of failing at send time. So does packing one that wouldn't decode again: a field holds one plain value (a string, number, bool, enum, date, UUID, ...), not a list or a nested model.
 
 ## Stale and corrupt buttons
 
