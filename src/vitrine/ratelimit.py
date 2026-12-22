@@ -7,7 +7,7 @@ Attach a throttle to any handler::
     async def roll(update):
         ...
 
-The default key is ``(handler, user id)``; pass ``key=`` to customize (e.g.
+Each handler counts each user separately; pass ``key=`` to customize (e.g.
 throttle per chat, or share one bucket across handlers). On limit the default
 behaviour raises :class:`RateLimitedError` (friendly UX via the error layer);
 pass ``on_limit=`` for custom behaviour (it may be a no-op to drop silently).
@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import time
 from collections import deque
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Hashable
 from dataclasses import dataclass
 from typing import Any
 
@@ -66,12 +66,12 @@ class RateLimiter:
     """Sliding-window counters, one deque of timestamps per key."""
 
     def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
-        self._hits: dict[str, deque[float]] = {}
+        self._hits: dict[Hashable, deque[float]] = {}
         self._clock = clock
         self._max_per = 0.0
         self._checks = 0
 
-    def check(self, key: str, limit: int, per: float) -> float:
+    def check(self, key: Hashable, limit: int, per: float) -> float:
         """Record a hit; returns 0.0 if allowed, else seconds until a slot frees."""
         now = self._clock()
         self._max_per = max(self._max_per, per)
@@ -101,7 +101,7 @@ class RateLimiter:
             del self._hits[key]
 
     async def enforce(self, spec: ThrottleSpec, event: Event) -> None:
-        key = spec.key(event) if spec.key else self._default_key(event)
+        key = spec.key(event) if spec.key else self._default_key(spec, event)
         if key is None:
             return
 
@@ -116,12 +116,13 @@ class RateLimiter:
         raise RateLimitedError(retry_after)
 
     @staticmethod
-    def _default_key(event: Event) -> str | None:
+    def _default_key(spec: ThrottleSpec, event: Event) -> Hashable | None:
         user = getattr(event.update, "effective_user", None)
         if user is None:
             return None
 
-        return f"{event.handler_name}:{user.id}"
+        # the spec tells apart handlers that share a function name across modules
+        return event.handler_name, id(spec), user.id
 
 
 class _Drop(Exception):

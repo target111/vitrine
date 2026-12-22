@@ -208,3 +208,38 @@ async def test_unexpected_errors_never_reach_the_user_raw(fake_bot):
     reply, _ = update.effective_message.replies[0]
     assert "secret internals" not in reply
     assert "went wrong" in reply
+
+
+async def test_a_newline_after_the_command_keeps_the_first_word(fake_bot):
+    seen = []
+
+    async def note(rest: Greedy):
+        seen.append(rest)
+
+    reg = Registration(kind="command", fn=note, name="note", command="note")
+    dispatch = make_dispatch(fake_bot)
+    await dispatch.run(reg, make_update(text="/note\nbuy milk"), make_context(fake_bot))
+
+    assert seen == ["buy milk"]
+
+
+async def test_handlers_sharing_a_name_are_throttled_apart(fake_bot):
+    from vitrine.ratelimit import throttle
+
+    ran = []
+
+    def make(command):
+        @throttle(1, per=60)
+        async def show():
+            ran.append(command)
+
+        return Registration(kind="command", fn=show, name="show", command=command)
+
+    dispatch = make_dispatch(fake_bot)
+    for reg in (make("orders"), make("users")):
+        for _ in range(2):
+            await dispatch.run(
+                reg, make_update(text=f"/{reg.command}"), make_context(fake_bot)
+            )
+
+    assert ran == ["orders", "users"]

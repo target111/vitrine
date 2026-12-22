@@ -14,7 +14,7 @@ async def roll():
     return Screen(text="🎲")
 ```
 
-The limit is a sliding window. By default each user gets their own count per handler. `key=` changes that: it takes the middleware `event` and returns a string, so you can limit per chat or share one count between handlers. Returning `None` skips the limit for that update.
+The limit is a sliding window. By default each user gets their own count per handler, even if two handlers share a function name. `key=` changes that: it takes the middleware `event` and returns a string, so you can limit per chat or share one count between handlers. Returning `None` skips the limit for that update.
 
 Over the limit, the handler doesn't run and the user is told to slow down (`RateLimitedError`, see [Middleware & errors](https://github.com/target111/vitrine/blob/main/docs/middleware-and-errors.md)). `on_limit=` replaces that: an async function taking `(event, retry_after)`. It can do nothing at all, which drops the update silently.
 

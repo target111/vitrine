@@ -191,8 +191,8 @@ def parse_args(command: str, specs: list[ArgSpec], text: str | None) -> dict[str
             values[spec.name] = spec.default
             continue
 
-        token, _, remainder = remainder.partition(" ")
-        remainder = remainder.strip()
+        token, *rest = remainder.split(maxsplit=1)  # any whitespace, newlines too
+        remainder = rest[0] if rest else ""
         try:
             values[spec.name] = _convert(token, spec.annotation, spec.name)
         except UsageError as exc:

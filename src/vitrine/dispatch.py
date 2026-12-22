@@ -49,14 +49,14 @@ ResultHandler = Callable[[Any], Awaitable[Any]]
 
 
 def command_arg_text(update: Any) -> str | None:
-    """The raw text after ``/command`` (bot-mention stripped by the split)."""
+    """The raw text after ``/command``, whatever whitespace separates them."""
     message = getattr(update, "effective_message", None)
     text = getattr(message, "text", None) if message else None
     if not text:
         return None
 
-    _, _, rest = text.partition(" ")
-    return rest
+    parts = text.split(maxsplit=1)
+    return parts[1] if len(parts) == 2 else ""
 
 
 class Dispatch:

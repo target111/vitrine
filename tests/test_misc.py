@@ -136,6 +136,14 @@ def test_parse_required_optional_greedy():
     assert values == {"amount": 5, "target": "self", "note": ""}
 
 
+def test_any_whitespace_separates_arguments():
+    assert parse_args("pay", specs(), "5\nalice\nfor the pizza\nlast night") == {
+        "amount": 5,
+        "target": "alice",
+        "note": "for the pizza\nlast night",
+    }
+
+
 def test_parse_failures():
     with pytest.raises(UsageError, match="missing amount"):
         parse_args("pay", specs(), "")
