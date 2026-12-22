@@ -4,7 +4,7 @@ Notable changes to vitrine. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.6.0] - 2026-12-23
 
 ### Added
 
@@ -21,16 +21,18 @@ Notable changes to vitrine. The format follows
 
 ### Changed
 
-- The build checks everything that is injected, not only handlers: error
-  handlers, workers, lifecycle hooks, the auth resolver, and the parameters of
-  every provider they reach. A typo or a circular dependency there used to
-  surface at runtime and now fails the build. A provider that relies on a name
-  only a middleware sets needs a default provider of that name, as handlers do.
-- Registering a provider under a name vitrine supplies itself (`state`, `bot`,
-  the principal's name, ...) raises `ConfigurationError`; it was never used.
-- Packing callback data that wouldn't decode again, such as a list field,
-  raises `CallbackDataError` instead of producing a button that is always
-  expired.
+- **Breaking:** the build checks everything that is injected, not only
+  handlers: error handlers, workers, lifecycle hooks, the auth resolver, and
+  the parameters of every provider they reach. A typo or a circular dependency
+  there used to surface at runtime and now fails the build. A provider that
+  relies on a name only a middleware sets needs a default provider of that
+  name, as handlers do.
+- **Breaking:** registering a provider under a name vitrine supplies itself
+  (`state`, `bot`, the principal's name, ...) raises `ConfigurationError`; it
+  was never used.
+- **Breaking:** packing callback data that wouldn't decode again, such as a
+  list field, raises `CallbackDataError` instead of producing a button that is
+  always expired.
 - `FileIdCache` keys start with the media kind. A persistent cache re-uploads
   each file once.
 
@@ -321,6 +323,7 @@ First release on PyPI as `vitrine-tg` (import name: `vitrine`).
   rate limiting, a composable Markdown builder, and structured logging.
 
 [#1]: https://github.com/target111/vitrine/issues/1
+[0.6.0]: https://github.com/target111/vitrine/releases/tag/v0.6.0
 [0.5.0]: https://github.com/target111/vitrine/releases/tag/v0.5.0
 [0.4.0]: https://github.com/target111/vitrine/releases/tag/v0.4.0
 [0.3.0]: https://github.com/target111/vitrine/releases/tag/v0.3.0
