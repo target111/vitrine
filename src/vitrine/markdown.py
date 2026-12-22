@@ -71,6 +71,13 @@ class Node:
         return Seq(other, self)
 
 
+class _Container(Node):
+    """A node with children: implements ``_render_in``, passing the styles on."""
+
+    def render(self, version: int = 2) -> str:
+        return self._render_in(frozenset(), version)
+
+
 def _node(value: Inline) -> Node:
     if isinstance(value, Node):
         return value
@@ -97,20 +104,17 @@ class Raw(Node):
         return self.markup
 
 
-class Seq(Node):
+class Seq(_Container):
     """A sequence of fragments rendered back to back."""
 
     def __init__(self, *children: Inline) -> None:
         self.children = [_node(c) for c in children]
 
-    def render(self, version: int = 2) -> str:
-        return self._render_in(frozenset(), version)
-
     def _render_in(self, styles: frozenset[str], version: int) -> str:
         return _join((c._render_in(styles, version) for c in self.children), version)
 
 
-class Style(Node):
+class Style(_Container):
     """Wraps children in style markers; nests freely."""
 
     #: name -> (v1 markers, v2 markers); None means unsupported in that version
@@ -125,9 +129,6 @@ class Style(Node):
     def __init__(self, style: str, *children: Inline) -> None:
         self.style = style
         self.body = Seq(*children)
-
-    def render(self, version: int = 2) -> str:
-        return self._render_in(frozenset(), version)
 
     def _render_in(self, styles: frozenset[str], version: int) -> str:
         v1, v2 = self._MARKERS[self.style]
@@ -193,15 +194,12 @@ class Blockquote(Node):
         return quoted
 
 
-class Link(Node):
+class Link(_Container):
     """An inline link; the label may be any fragment (e.g. bold text)."""
 
     def __init__(self, label: Inline, url: str) -> None:
         self.label = _node(label)
         self.url = url
-
-    def render(self, version: int = 2) -> str:
-        return self._render_in(frozenset(), version)
 
     def _render_in(self, styles: frozenset[str], version: int) -> str:
         url = self.url.replace("\\", "\\\\").replace(")", "\\)")
@@ -256,7 +254,7 @@ def mention(label: Inline, user_id: int) -> Link:
     return Link(label, f"tg://user?id={user_id}")
 
 
-class Md(Node):
+class Md(_Container):
     """Fluent line-oriented document builder.
 
     Every method returns ``self`` so calls chain; every argument may be a plain
@@ -284,9 +282,6 @@ class Md(Node):
 
     def kv(self, key: Inline, value: Inline) -> Md:
         return self.line(bold(key), raw(": "), value)
-
-    def render(self, version: int = 2) -> str:
-        return self._render_in(frozenset(), version)
 
     def _render_in(self, styles: frozenset[str], version: int) -> str:
         return "\n".join(line._render_in(styles, version) for line in self._lines)

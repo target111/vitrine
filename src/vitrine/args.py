@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from typing import Annotated, Any, TypeAlias, TypeVar, get_args, get_origin
 
 from .exceptions import ConfigurationError, UsageError
-from .injection import _resolve_lax
+from .injection import _resolve_lax, injectable_params
 
 T = TypeVar("T")
 
@@ -143,9 +143,7 @@ class ArgSpec:
 def build_arg_specs(fn: Callable[..., Any]) -> list[ArgSpec]:
     """The command arguments ``fn`` declares, in order."""
     specs: list[ArgSpec] = []
-    for param in inspect.signature(fn).parameters.values():
-        if param.kind in (param.VAR_POSITIONAL, param.VAR_KEYWORD):
-            continue
+    for param in injectable_params(fn):
         value_type = argument_type(_evaluate(fn, param))
         if value_type is None:
             continue

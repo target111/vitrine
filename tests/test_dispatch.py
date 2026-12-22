@@ -10,6 +10,7 @@ from conftest import (
     make_message,
     make_update,
 )
+from test_callbacks import MenuCB
 
 from vitrine.args import Arg, Greedy
 from vitrine.exceptions import UserFacingError
@@ -94,8 +95,6 @@ async def test_middleware_wraps_and_extras_are_injectable(fake_bot):
 
 
 async def test_middleware_sees_handler_name_and_data(fake_bot):
-    from test_callbacks import MenuCB
-
     seen = {}
 
     async def mw(event, call_next):
@@ -143,8 +142,6 @@ async def test_throttle_limits_and_reports(fake_bot):
 
 
 async def test_user_facing_error_becomes_alert_on_callback(fake_bot):
-    from test_callbacks import MenuCB
-
     async def handler(data):
         raise UserFacingError("Insufficient funds", show_alert=True)
 
@@ -253,8 +250,6 @@ async def test_handlers_sharing_a_name_are_throttled_apart(fake_bot):
 
 
 async def test_the_expired_button_answer_can_be_replaced(fake_bot):
-    from test_callbacks import MenuCB
-
     from vitrine.exceptions import ExpiredButtonError
 
     dispatch = make_dispatch(fake_bot)
@@ -275,10 +270,6 @@ async def test_the_expired_button_answer_can_be_replaced(fake_bot):
 
 
 async def test_an_error_handler_gets_the_event_of_an_expired_button(fake_bot):
-    from test_callbacks import MenuCB
-
-    from vitrine.exceptions import UserFacingError
-
     dispatch = make_dispatch(fake_bot)
     seen = []
 
@@ -295,29 +286,18 @@ async def test_an_error_handler_gets_the_event_of_an_expired_button(fake_bot):
     assert seen == [("menu", None, None)]
 
 
-async def test_middleware_sees_the_decoded_data(fake_bot):
-    from test_callbacks import MenuCB
-
-    seen = []
-
-    async def spy(event, call_next):
-        seen.append(event.data)
-        return await call_next(event)
-
+async def test_an_expired_button_is_answered_once(fake_bot):
     async def handler(data): ...
 
-    reg = Registration(
-        kind="callback", fn=handler, name="menu", cb_model=MenuCB, middlewares=[spy]
-    )
-    query = FakeQuery(data=MenuCB(section="shop").pack())
+    reg = Registration(kind="callback", fn=handler, name="menu", cb_model=MenuCB)
+    query = FakeQuery(data="t_menu:shop:BOOM")
     await make_dispatch(fake_bot).run(reg, make_update(query=query), make_context(fake_bot))
 
-    assert seen == [MenuCB(section="shop")]
+    assert query.answers == [("This button has expired.", False)]
 
 
 async def test_an_expired_button_too_old_to_answer_posts_nothing(fake_bot):
     from telegram.error import BadRequest
-    from test_callbacks import MenuCB
 
     class OldQuery(FakeQuery):
         async def answer(self, *args, **kwargs):

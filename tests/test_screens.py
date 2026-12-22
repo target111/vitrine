@@ -273,15 +273,10 @@ async def test_a_replacement_stays_in_its_topic():
         return Screen(media=Photo(b"png"))
 
     message = in_forum({"text": "menu"}, message_thread_id=77, is_topic_message=True)
-    query = {
-        "id": "1",
-        "from": {"id": 1, "is_bot": False, "first_name": "U"},
-        "chat_instance": "c",
-        "data": GoCB().pack(),
-        "message": message,
-    }
+    chat_id, message_id = FORUM["id"], message["message_id"]
     async with TestClient(bot) as client:
-        calls = await client.feed({"callback_query": query})
+        client.telegram.messages[chat_id, message_id] = message
+        calls = await client.press(GoCB(), message_id=message_id, chat_id=chat_id)
 
     assert [c.method for c in calls][:2] == ["sendPhoto", "deleteMessage"]
     assert calls[0].params["message_thread_id"] == 77

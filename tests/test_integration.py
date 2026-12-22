@@ -27,6 +27,15 @@ def make_bot(**kwargs) -> Bot:
     return Bot(token="123:TEST", help_command=False, **kwargs)
 
 
+def banned_bot() -> Bot:
+    """A bot whose every caller is "mallory", who is banned."""
+
+    async def resolve(update):
+        return "mallory"
+
+    return make_bot(auth=Auth(resolve, name="user", is_banned=lambda u: True))
+
+
 # ------------------------------------------------------------------ precedence
 
 
@@ -403,13 +412,7 @@ async def test_the_ban_gate_stops_banned_callers():
 async def test_a_ban_is_never_announced_to_the_chat():
     """A press from before a restart is too old to answer; the bot used to post
     the ban as a message instead."""
-
-    async def resolve(update):
-        return "mallory"
-
-    bot = make_bot(auth=Auth(resolve, name="user", is_banned=lambda u: True))
-
-    async with TestClient(bot) as client:
+    async with TestClient(banned_bot()) as client:
         await client.bot.delivery.send(client.chat_id, Screen(text="menu"))
         client.telegram.fail("answerCallbackQuery", "Bad Request: query is too old")
         calls = await client.press(PickCB(n=1))
@@ -418,10 +421,7 @@ async def test_a_ban_is_never_announced_to_the_chat():
 
 
 async def test_the_ban_gates_answer_can_be_replaced():
-    async def resolve(update):
-        return "mallory"
-
-    bot = make_bot(auth=Auth(resolve, name="user", is_banned=lambda u: True))
+    bot = banned_bot()
 
     @bot.on_error(BannedError)
     async def banned(user):
@@ -438,10 +438,7 @@ async def test_the_ban_gates_answer_can_be_replaced():
 
 
 async def test_a_failing_ban_answer_still_stops_the_caller():
-    async def resolve(update):
-        return "mallory"
-
-    bot = make_bot(auth=Auth(resolve, name="user", is_banned=lambda u: True))
+    bot = banned_bot()
     ran = []
 
     @bot.on_error(BannedError)

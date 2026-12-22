@@ -502,7 +502,7 @@ class Delivery:
         if screen.media is not None:
             return await self._send_media(chat_id, screen, **extra)
         if screen.rich is not None:
-            return await self._send_rich(chat_id, screen.rich, screen, **extra)
+            return await self._send_rich(chat_id, screen, **extra)
 
         return await self._send_text(chat_id, screen, **extra)
 
@@ -562,20 +562,22 @@ class Delivery:
 
     def _text_kwargs(self, screen: Screen) -> dict[str, Any]:
         text, parse_mode = screen.content(self.markdown_version)
-        return {"text": text or "", "parse_mode": parse_mode}
+        return {
+            "text": text or "",
+            "parse_mode": parse_mode,
+            "link_preview_options": LinkPreviewOptions(is_disabled=not screen.link_preview),
+        }
 
     async def _send_text(self, chat_id: int, screen: Screen, **extra: Any) -> Message:
         return await self.bot.send_message(
             chat_id=chat_id,
             reply_markup=screen.reply_markup(),
-            link_preview_options=LinkPreviewOptions(is_disabled=not screen.link_preview),
             **self._text_kwargs(screen),
             **{**screen.extra, **extra},
         )
 
-    async def _send_rich(
-        self, chat_id: int, rich: Rich, screen: Screen, **extra: Any
-    ) -> Message:
+    async def _send_rich(self, chat_id: int, screen: Screen, **extra: Any) -> Message:
+        assert screen.rich is not None
         # PTB 22.8 (Bot API 10.0) has no send_rich_message: call the endpoint raw
         options = {**screen.extra, **extra}
         api_kwargs = options.pop("api_kwargs", None) or {}
@@ -583,7 +585,7 @@ class Delivery:
             "sendRichMessage",
             api_kwargs={
                 "chat_id": chat_id,
-                "rich_message": rich.to_api(),
+                "rich_message": screen.rich.to_api(),
                 "reply_markup": screen.reply_markup(),
                 **options,
                 **api_kwargs,
@@ -598,13 +600,7 @@ class Delivery:
             if name not in _NOT_FOR_TEXT_EDITS
         }
         if screen.rich is None:
-            return {
-                "link_preview_options": LinkPreviewOptions(
-                    is_disabled=not screen.link_preview
-                ),
-                **self._text_kwargs(screen),
-                **kwargs,
-            }
+            return {**self._text_kwargs(screen), **kwargs}
 
         # editMessageText takes rich_message in place of text; PTB drops the None
         api_kwargs = {

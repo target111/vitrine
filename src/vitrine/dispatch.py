@@ -17,12 +17,10 @@ import time
 from collections.abc import Awaitable, Callable, Coroutine, Iterable
 from typing import Any
 
-from telegram.error import TelegramError
-
 from .args import ArgSpec, build_arg_specs, parse_args
 from .auth import Auth, has_guards
 from .callbacks import CallbackData
-from .errors import ErrorRegistry
+from .errors import ErrorRegistry, answer_press
 from .exceptions import CallbackDataError, ConfigurationError, ExpiredButtonError
 from .injection import (
     Invocation,
@@ -141,9 +139,6 @@ class Dispatch:
             )
 
         extra = {*extra_names, *(spec.name for spec in specs)}
-        if self.auth:
-            extra.add(self.auth.name)
-
         hint = (
             "; if it is a command argument, annotate it as Arg[...]"
             if reg.kind == "command"
@@ -216,6 +211,7 @@ class Dispatch:
 
         chain = compose([*self.middlewares, *reg.middlewares], core)
         status = "ok"
+        answered = False
         try:
             inv.event = Event(
                 update=update,
@@ -226,17 +222,17 @@ class Dispatch:
             )
             # after the event, which error handlers may inject: stale data raises
             if reg.cb_model is not None:
-                inv.data = inv.event.data = self._decode(reg, reg.cb_model, update)
+                inv.data = inv.event.data = self._decode(reg, update)
             await chain(inv.event)
         except _Drop:
             status = "throttled"
         except Exception as exc:  # noqa: BLE001 - the error layer owns UX
             status = f"error:{type(exc).__name__}"
-            await self.errors.dispatch(exc, inv, self.providers)
+            answered = await self.errors.dispatch(exc, inv, self.providers)
         finally:
             await inv.aclose()
-            if answer_query:
-                await self.answer_query(update)
+            if answer_query and not answered:
+                await answer_press(update)
             user = getattr(update, "effective_user", None)
             chat = getattr(update, "effective_chat", None)
             log_event(
@@ -252,10 +248,11 @@ class Dispatch:
         return produced
 
     @staticmethod
-    def _decode(reg: Registration, model: type[CallbackData], update: Any) -> CallbackData:
+    def _decode(reg: Registration, update: Any) -> CallbackData:
+        assert reg.cb_model is not None
         query = getattr(update, "callback_query", None)
         try:
-            return model.unpack(getattr(query, "data", None) or "")
+            return reg.cb_model.unpack(getattr(query, "data", None) or "")
         except CallbackDataError as exc:
             logger.warning("stale/invalid callback data in %s: %s", reg.name, exc)
             raise ExpiredButtonError() from exc
@@ -267,15 +264,3 @@ class Dispatch:
             return result
 
         return render
-
-    @staticmethod
-    async def answer_query(update: Any) -> None:
-        """Stop the button spinner; harmless if already answered or expired."""
-        query = getattr(update, "callback_query", None)
-        if query is None:
-            return
-
-        try:
-            await query.answer()
-        except TelegramError as exc:
-            logger.debug("answer_callback_query failed: %s", exc)

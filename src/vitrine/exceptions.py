@@ -8,6 +8,7 @@ screen) instead of a stack trace.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from typing import ClassVar
 
 
 class FrameworkError(Exception):
@@ -29,6 +30,9 @@ class CallbackDataError(FrameworkError):
 class UserFacingError(FrameworkError):
     """An error whose message is safe and intended to be shown to the user."""
 
+    #: tell only whoever pressed a button; never post the message to the chat
+    press_only: ClassVar[bool] = False
+
     def __init__(self, message: str, *, show_alert: bool = False) -> None:
         super().__init__(message)
         self.message = message
@@ -47,6 +51,8 @@ class UsageError(UserFacingError):
 
 class ExpiredButtonError(UserFacingError):
     """A pressed button's data no longer decodes: it is stale or corrupt."""
+
+    press_only = True
 
     def __init__(self, message: str = "This button has expired.") -> None:
         super().__init__(message)
@@ -78,6 +84,9 @@ class NotAuthorizedError(AuthError):
 
 class BannedError(AuthError):
     """The resolved principal is banned bot-wide."""
+
+    # replying to a banned user would let them make the bot spam a group
+    press_only = True
 
     def __init__(self, message: str = "You are banned from using this bot.") -> None:
         super().__init__(message, show_alert=True)

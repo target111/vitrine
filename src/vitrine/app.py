@@ -44,7 +44,7 @@ from .callbacks import CallbackData
 from .commands import CommandMenus, MenuStore, ScopeChats, resolve_chats
 from .conversations import Conversation, ConversationDispatcher
 from .dispatch import Dispatch
-from .errors import ErrorRegistry
+from .errors import ErrorRegistry, answer_press
 from .exceptions import BannedError, ConfigurationError
 from .injection import (
     Providers,
@@ -131,7 +131,7 @@ class Bot(Generic[P]):
         self._context_type = context_type or VitrineContext
 
         self.router = Router("root")
-        self.providers = Providers()
+        self.providers = Providers(principal=auth.name if auth is not None else None)
         self.errors = ErrorRegistry()
         self.limiter = RateLimiter()
         self.file_ids: FileIdCache = file_ids or InMemoryFileIdCache()
@@ -224,12 +224,10 @@ class Bot(Generic[P]):
         """
         self._check_mutable()
         if callable(name):
-            self._check_provider_name(name.__name__)
             self.providers.register(name.__name__, name)
             return name
 
         def register(fn: F) -> F:
-            self._check_provider_name(name or fn.__name__)
             self.providers.register(name or fn.__name__, fn)
             return fn
 
@@ -238,15 +236,7 @@ class Bot(Generic[P]):
     def provide_value(self, name: str, value: Any) -> None:
         """Register a constant (a config object, a pool created at startup, ...)."""
         self._check_mutable()
-        self._check_provider_name(name)
         self.providers.register_value(name, value)
-
-    def _check_provider_name(self, name: str) -> None:
-        if self.auth is not None and name == self.auth.name:
-            raise ConfigurationError(
-                f"provider {name!r} would never be used: Auth supplies the principal "
-                f"under that name"
-            )
 
     # -- lifecycle ---------------------------------------------------------------
 
@@ -418,7 +408,7 @@ class Bot(Generic[P]):
                 self.auth.resolver,
                 "the Auth resolver",
                 self.providers,
-                _stack=(self.auth.name,),
+                stack=(self.auth.name,),
             )
         for hook in (*self._startup_hooks, *self._shutdown_hooks):
             dispatch.check(f"lifecycle hook {hook.__name__!r}", hook)
@@ -522,12 +512,13 @@ class Bot(Generic[P]):
                 return
             if not self.auth.banned(principal):
                 return
+            answered = False
             try:
-                await self.errors.dispatch(BannedError(), inv, self.providers)
+                answered = await self.errors.dispatch(BannedError(), inv, self.providers)
             except Exception:  # whatever goes wrong, they stay banned
                 logger.exception("could not tell a banned caller")
-            if self.errors.customized(BannedError):  # the default answers itself
-                await dispatch.answer_query(update)
+            if not answered:
+                await answer_press(update)
         finally:
             await inv.aclose()
 
@@ -687,9 +678,4 @@ def _check_reachable(
 
 async def _answer_stray(update: Any, context: Any) -> None:
     """Answer a press nothing claimed, so the button doesn't spin to timeout."""
-    query = update.callback_query
-    if query is not None:
-        try:
-            await query.answer()
-        except Exception:  # noqa: BLE001
-            pass
+    await answer_press(update)

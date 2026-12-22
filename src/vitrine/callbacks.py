@@ -116,7 +116,7 @@ class CallbackData(BaseModel):
         Raises :class:`CallbackDataError` if the result wouldn't decode back to
         this payload: such a button would only ever answer "expired".
         """
-        packed = self._encode()
+        packed = self._pack_keyed() if self.__keyed__ else self._pack_positional()
 
         if len(packed.encode()) > MAX_LEN:
             raise CallbackDataError(
@@ -150,9 +150,6 @@ class CallbackData(BaseModel):
         except ValidationError:
             return self
 
-    def _encode(self) -> str:
-        return self._pack_keyed() if self.__keyed__ else self._pack_positional()
-
     def _encode_field(self, name: str, value: Any) -> str:
         # "" on the wire means omitted/None; an actual empty string would not
         # survive the round trip and the button would decode as expired
@@ -170,8 +167,7 @@ class CallbackData(BaseModel):
         for name, field in type(self).model_fields.items():
             value = getattr(self, name)
             # "" decodes to the field's default, so any other None is spelled out
-            omissible = field.default is None and field.default_factory is None
-            if value is None and not omissible:
+            if value is None and field.default is not None:
                 parts.append(NONE)
             else:
                 parts.append(self._encode_field(name, value))

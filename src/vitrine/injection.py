@@ -40,7 +40,7 @@ from collections.abc import (
     Iterator,
     Set,
 )
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, get_args, get_origin
@@ -66,14 +66,19 @@ class Depends:
     def __init__(self, factory: Callable[..., Any]) -> None:
         self.factory = factory
 
+    def __repr__(self) -> str:
+        return f"Depends({getattr(self.factory, '__name__', '?')})"
+
 
 class Providers:
     """A flat, name-keyed provider registry. Deliberately not a container.
 
     A name has one source, a value or a factory: registering it again replaces it.
+    ``principal`` is the name Auth supplies, which a provider can't take.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, principal: str | None = None) -> None:
+        self._principal = principal
         self._factories: dict[str, Callable[..., Any]] = {}
         self._values: dict[str, Any] = {}
 
@@ -87,12 +92,16 @@ class Providers:
         self._factories.pop(name, None)
         self._values[name] = value
 
-    @staticmethod
-    def _check_name(name: str) -> None:
+    def _check_name(self, name: str) -> None:
         if name in RESERVED_NAMES:
             raise ConfigurationError(
                 f"provider {name!r} would never be used: the framework supplies that "
                 f"name itself"
+            )
+        if name == self._principal:
+            raise ConfigurationError(
+                f"provider {name!r} would never be used: Auth supplies the principal "
+                f"under that name"
             )
 
     def __contains__(self, name: str) -> bool:
@@ -322,11 +331,9 @@ class Invocation:
 
 async def _drive(gen: Generator[Any, None, None]) -> AsyncGenerator[Any, None]:
     """A sync generator provider as an async one, so both clean up the same way."""
-    try:
+    with closing(gen):  # aborted at the yield: its ``with`` blocks unwind now
         for value in gen:
             yield value
-    finally:
-        gen.close()  # aborted at the yield: its ``with`` blocks unwind now
 
 
 async def _call_factory(
@@ -404,6 +411,15 @@ async def resolve_name(
     )
 
 
+def injectable_params(fn: Callable[..., Any]) -> list[inspect.Parameter]:
+    """The parameters a call to ``fn`` fills by name: all but ``*args``/``**kwargs``."""
+    return [
+        param
+        for param in inspect.signature(fn).parameters.values()
+        if param.kind not in (param.VAR_POSITIONAL, param.VAR_KEYWORD)
+    ]
+
+
 async def resolve_kwargs(
     fn: Callable[..., Any],
     inv: Invocation,
@@ -413,9 +429,7 @@ async def resolve_kwargs(
 ) -> dict[str, Any]:
     """Build the kwargs for ``fn``, resolving each declared parameter."""
     kwargs: dict[str, Any] = {}
-    for param in inspect.signature(fn).parameters.values():
-        if param.kind in (param.VAR_POSITIONAL, param.VAR_KEYWORD):
-            continue
+    for param in injectable_params(fn):
         if isinstance(param.default, Depends):
             kwargs[param.name] = await _call_factory(
                 param.default.factory, inv, providers, (*_stack, param.name)
@@ -436,59 +450,54 @@ def check_dependencies(
     *,
     extra_names: Set[str] = frozenset(),
     hint: str = "",
-    _stack: tuple[str, ...] = (),
-    _root: str | None = None,
+    stack: tuple[str, ...] = (),
 ) -> None:
     """Build-time check that :func:`resolve_kwargs` can supply ``fn``'s parameters.
 
     Follows providers and ``Depends`` factories into their own parameters, as
     resolution will, so a typo or a cycle three providers down fails the build
     and not the first update that needs it. ``extra_names`` are whatever else
-    the caller will have in hand (command arguments, the principal, ...).
+    the caller will have in hand (command arguments, the principal, ...);
+    ``stack`` names what ``fn`` itself resolves, which it can't depend on.
     """
-    try:
-        params = inspect.signature(fn).parameters.values()
-    except (TypeError, ValueError) as exc:
-        raise ConfigurationError(
-            f"{who} has no signature to read its parameters from; wrap it in a function"
-        ) from exc
 
-    root = _root or who
-    bad: list[str] = []
-    factories: list[tuple[str, str, Callable[..., Any]]] = []
-    for param in params:
-        if param.kind in (param.VAR_POSITIONAL, param.VAR_KEYWORD):
-            continue
-        name = param.name
-        if isinstance(param.default, Depends):
-            factory = param.default.factory
-            label = f"Depends({getattr(factory, '__name__', '?')}), needed by {root},"
-            factories.append((name, label, factory))
-        elif name in _stack:
+    def visit(
+        fn: Callable[..., Any], label: str, stack: tuple[str, ...], hint: str = ""
+    ) -> None:
+        try:
+            params = injectable_params(fn)
+        except (TypeError, ValueError) as exc:
             raise ConfigurationError(
-                f"circular dependency in {root}: {' -> '.join((*_stack, name))}"
-            )
-        elif name in RESERVED_NAMES or name in extra_names:
-            continue
-        elif (found := providers.factory(name)) is not None:
-            factories.append((name, f"provider {name!r}, needed by {root},", found))
-        elif name not in providers and param.default is param.empty:
-            bad.append(name)
+                f"{label} has no signature to read its parameters from; wrap it in "
+                f"a function"
+            ) from exc
 
-    if bad:
-        raise ConfigurationError(
-            f"{who} declares parameter(s) {bad} that nothing can supply: not "
-            f"reserved, not a provider, not the principal{hint}"
-        )
-    for name, label, factory in factories:
-        check_dependencies(
-            factory,
-            label,
-            providers,
-            extra_names=extra_names,
-            _stack=(*_stack, name),
-            _root=root,
-        )
+        bad: list[str] = []
+        factories: list[tuple[str, str, Callable[..., Any]]] = []
+        for param in params:
+            name = param.name
+            if isinstance(param.default, Depends):
+                factories.append((name, repr(param.default), param.default.factory))
+            elif name in stack:
+                raise ConfigurationError(
+                    f"circular dependency in {who}: {' -> '.join((*stack, name))}"
+                )
+            elif name in RESERVED_NAMES or name in extra_names:
+                continue
+            elif (found := providers.factory(name)) is not None:
+                factories.append((name, f"provider {name!r}", found))
+            elif name not in providers and param.default is param.empty:
+                bad.append(name)
+
+        if bad:
+            raise ConfigurationError(
+                f"{label} declares parameter(s) {bad} that nothing can supply: not "
+                f"reserved, not a provider, not the principal{hint}"
+            )
+        for name, source, factory in factories:
+            visit(factory, f"{source}, needed by {who},", (*stack, name))
+
+    visit(fn, who, stack, hint)
 
 
 # ---------------------------------------------------------------- annotation lint
@@ -577,9 +586,7 @@ def annotation_conflicts(
     """
     findings: list[str] = []
     fn_name = getattr(fn, "__name__", repr(fn))
-    for param in inspect.signature(fn).parameters.values():
-        if param.kind in (param.VAR_POSITIONAL, param.VAR_KEYWORD):
-            continue
+    for param in injectable_params(fn):
         annotation = _checkable_class(_resolve_lax(param.annotation, fn))
         if annotation is None or param.annotation is inspect.Parameter.empty:
             continue
@@ -588,7 +595,7 @@ def annotation_conflicts(
         # provably hand over? -- so they answer it and share the verdict.
         if isinstance(param.default, Depends):
             provided = _factory_return_type(param.default.factory)
-            source = f"Depends({getattr(param.default.factory, '__name__', '?')})"
+            source = repr(param.default)
         elif param.name in RESERVED_NAMES or param.name in skip:
             continue
         elif (value := providers.value(param.name)) is not _MISSING:

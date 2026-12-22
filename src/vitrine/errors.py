@@ -25,7 +25,7 @@ from typing import Any, TypeVar
 
 from telegram.error import TelegramError
 
-from .exceptions import BannedError, ExpiredButtonError, UsageError, UserFacingError
+from .exceptions import BannedError, UsageError, UserFacingError
 from .injection import Invocation, Providers, resolve_kwargs
 from .markdown import Md, code
 from .screens import Screen
@@ -36,37 +36,53 @@ ErrorHandler = Callable[..., Awaitable[Any]]
 H = TypeVar("H", bound=ErrorHandler)
 
 
+#: what a handler returns when it has dealt with the button press itself
+_ANSWERED: Any = object()
+
+
+async def answer_press(
+    update: Any, text: str | None = None, *, show_alert: bool = False
+) -> bool:
+    """Answer the update's button press, which also stops the button's spinner.
+
+    False when there is no press, or it is already answered or too old.
+    """
+    query = getattr(update, "callback_query", None)
+    if query is None:
+        return False
+
+    try:
+        await query.answer(text, show_alert=show_alert)
+    except TelegramError as exc:
+        logger.debug("could not answer callback query: %s", exc)
+        return False
+    return True
+
+
 async def _answer_or_reply(
-    update: Any, text: str, *, show_alert: bool = False, fallback: bool = True
-) -> None:
+    update: Any, text: str, *, show_alert: bool = False, press_only: bool = False
+) -> Any:
     """Lightweight fallback UX when a handler doesn't render a screen.
 
-    ``fallback=False`` drops the text when a button press can't be answered (it
-    is too old), rather than posting it to the chat.
+    ``press_only`` drops the text when there is no button press to answer (or
+    it is too old), rather than posting it to the chat.
     """
-    query = getattr(update, "callback_query", None) if update else None
-    if query is not None:
-        try:
-            await query.answer(text[:200], show_alert=show_alert)
-            return
-        except TelegramError as exc:
-            logger.debug("could not answer callback query: %s", exc)
-            if not fallback:
-                return
-
-    message = getattr(update, "effective_message", None) if update else None
-    if message is not None:
+    answered = await answer_press(update, text[:200], show_alert=show_alert)
+    message = getattr(update, "effective_message", None)
+    if not answered and not press_only and message is not None:
         try:
             await message.reply_text(text)
         except TelegramError as exc:
             logger.debug("could not send error reply: %s", exc)
+
+    # a press that couldn't be answered won't take a second answer either
+    return _ANSWERED if getattr(update, "callback_query", None) is not None else None
 
 
 class ErrorRegistry:
     def __init__(self) -> None:
         self._handlers: dict[type[BaseException], ErrorHandler] = {}
         self._register_defaults()
-        self._defaults = dict(self._handlers)
 
     def on(self, exc_type: type[BaseException]) -> Callable[[H], H]:
         """Decorator: register (or override) UX for an exception type."""
@@ -80,10 +96,6 @@ class ErrorRegistry:
     def handlers(self) -> list[ErrorHandler]:
         return list(self._handlers.values())
 
-    def customized(self, exc_type: type[BaseException]) -> bool:
-        """Whether the app replaced the built-in handler of this very type."""
-        return self._handlers.get(exc_type) is not self._defaults.get(exc_type)
-
     def find(self, error: BaseException) -> ErrorHandler | None:
         """Most specific registered handler wins, walking the MRO."""
         for cls in type(error).__mro__:
@@ -95,12 +107,15 @@ class ErrorRegistry:
 
     async def dispatch(
         self, error: BaseException, inv: Invocation, providers: Providers
-    ) -> None:
-        """Run the matching handler; render a returned Screen into the current one."""
+    ) -> bool:
+        """Run the matching handler; render a returned Screen into the current one.
+
+        Returns whether that took care of the button press, if there was one;
+        otherwise the caller still has to answer it.
+        """
         handler = self.find(error)
         if handler is None:
-            await self._last_resort(error, inv)
-            return
+            return await self._last_resort(error, inv)
 
         inv.error = error
         try:
@@ -112,40 +127,35 @@ class ErrorRegistry:
                 getattr(handler, "__name__", handler),
                 error,
             )
-            await self._last_resort(error, inv)
-            return
+            return await self._last_resort(error, inv)
 
         if isinstance(result, Screen) and inv.update is not None:
             await inv.delivery.render(inv.update, result)
+        return result is _ANSWERED
 
-    async def _last_resort(self, error: BaseException, inv: Invocation) -> None:
+    async def _last_resort(self, error: BaseException, inv: Invocation) -> bool:
         logger.exception("unhandled error in %s", inv.handler_name, exc_info=error)
-        await _answer_or_reply(inv.update, "Something went wrong. Please try again.")
+        result = await _answer_or_reply(
+            inv.update, "Something went wrong. Please try again."
+        )
+        return result is _ANSWERED
 
     def _register_defaults(self) -> None:
         @self.on(Exception)
-        async def unexpected(error: BaseException, update: Any) -> None:
+        async def unexpected(error: BaseException, update: Any) -> Any:
             logger.exception("unhandled error", exc_info=error)
-            await _answer_or_reply(update, "Something went wrong. Please try again.")
+            return await _answer_or_reply(update, "Something went wrong. Please try again.")
 
+        # bans by name too: an app's handler for a broader type mustn't get them
+        @self.on(BannedError)
         @self.on(UserFacingError)
-        async def user_facing(error: UserFacingError, update: Any) -> None:
-            await _answer_or_reply(
+        async def user_facing(error: UserFacingError, update: Any) -> Any:
+            return await _answer_or_reply(
                 update,
                 error.message,
                 show_alert=error.show_alert,
-                # only of interest to whoever pressed, not to the whole chat
-                fallback=not isinstance(error, ExpiredButtonError),
+                press_only=error.press_only,
             )
-
-        @self.on(BannedError)
-        async def banned(error: BannedError, update: Any) -> None:
-            # only presses, and never as a message: replying to a banned user
-            # would let them make the bot spam a group
-            if getattr(update, "callback_query", None) is not None:
-                await _answer_or_reply(
-                    update, error.message, show_alert=error.show_alert, fallback=False
-                )
 
         @self.on(UsageError)
         async def usage(error: UsageError, update: Any) -> Screen | None:
@@ -163,6 +173,6 @@ class ErrorRegistry:
             return Screen(text=doc)
 
         @self.on(TelegramError)
-        async def telegram_error(error: TelegramError, update: Any) -> None:
+        async def telegram_error(error: TelegramError, update: Any) -> Any:
             logger.warning("telegram API error: %s", error)
-            await _answer_or_reply(update, "Telegram hiccuped. Please try again.")
+            return await _answer_or_reply(update, "Telegram hiccuped. Please try again.")
