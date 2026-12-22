@@ -18,9 +18,10 @@ pre-rendered fragments.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import Union
 
-_V2_SPECIAL = set(r"_*[]()~`>#+-=|{}.!")
+_V2_SPECIAL = set(r"\_*[]()~`>#+-=|{}.!")
 _V1_SPECIAL = set("_*`[")
 
 Inline = Union[str, "Node"]
@@ -32,11 +33,36 @@ def escape(text: str, version: int = 2) -> str:
     return "".join(f"\\{ch}" if ch in special else ch for ch in text)
 
 
+def _join(parts: Iterable[str], version: int) -> str:
+    """Concatenate rendered fragments, keeping underscore markers apart.
+
+    MarkdownV2 reads ``__`` as underline wherever it appears, so an italic
+    marker next to another italic or underline one would be misread. Telegram's
+    documented separator is an empty bold entity, ``**``.
+    """
+    out = ""
+    for part in parts:
+        if version == 2 and part.startswith("_") and _ends_in_underscore_marker(out):
+            out += "**"
+        out += part
+    return out
+
+
+def _ends_in_underscore_marker(markup: str) -> bool:
+    body = markup.removesuffix("_")
+    escaped = (len(body) - len(body.rstrip("\\"))) % 2 == 1
+    return body != markup and not escaped
+
+
 class Node:
     """Base class for all markdown fragments."""
 
     def render(self, version: int = 2) -> str:
         raise NotImplementedError
+
+    def _render_in(self, styles: frozenset[str], version: int) -> str:
+        """Render inside enclosing ``styles``, which must not be opened again."""
+        return self.render(version)
 
     def __add__(self, other: Inline) -> Seq:
         return Seq(self, other)
@@ -78,7 +104,10 @@ class Seq(Node):
         self.children = [_node(c) for c in children]
 
     def render(self, version: int = 2) -> str:
-        return "".join(c.render(version) for c in self.children)
+        return self._render_in(frozenset(), version)
+
+    def _render_in(self, styles: frozenset[str], version: int) -> str:
+        return _join((c._render_in(styles, version) for c in self.children), version)
 
 
 class Style(Node):
@@ -98,14 +127,19 @@ class Style(Node):
         self.body = Seq(*children)
 
     def render(self, version: int = 2) -> str:
+        return self._render_in(frozenset(), version)
+
+    def _render_in(self, styles: frozenset[str], version: int) -> str:
         v1, v2 = self._MARKERS[self.style]
         markers = v2 if version == 2 else v1
-        inner = self.body.render(version)
-        if markers is None:  # graceful V1 fallback: plain text
+        inner = self.body._render_in(styles | {self.style}, version)
+        # no markers: V1 falls back to plain text; and a style inside itself is
+        # already on, where a second marker would close it instead
+        if markers is None or self.style in styles:
             return inner
 
         open_, close = markers
-        return f"{open_}{inner}{close}"
+        return _join((open_, inner, close), version)
 
 
 class Code(Node):
@@ -167,8 +201,11 @@ class Link(Node):
         self.url = url
 
     def render(self, version: int = 2) -> str:
+        return self._render_in(frozenset(), version)
+
+    def _render_in(self, styles: frozenset[str], version: int) -> str:
         url = self.url.replace("\\", "\\\\").replace(")", "\\)")
-        return f"[{self.label.render(version)}]({url})"
+        return f"[{self.label._render_in(styles, version)}]({url})"
 
 
 def text(value: object) -> Text:
@@ -249,4 +286,7 @@ class Md(Node):
         return self.line(bold(key), raw(": "), value)
 
     def render(self, version: int = 2) -> str:
-        return "\n".join(line.render(version) for line in self._lines)
+        return self._render_in(frozenset(), version)
+
+    def _render_in(self, styles: frozenset[str], version: int) -> str:
+        return "\n".join(line._render_in(styles, version) for line in self._lines)

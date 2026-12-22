@@ -10,7 +10,17 @@ from vitrine.args import Arg, ArgSpec, Greedy, build_arg_specs, parse_args, usag
 from vitrine.errors import ErrorRegistry
 from vitrine.exceptions import ConfigurationError, UsageError
 from vitrine.injection import Invocation, Providers
-from vitrine.markdown import Md, bold, code, escape, italic, link, raw
+from vitrine.markdown import (
+    Md,
+    bold,
+    code,
+    escape,
+    italic,
+    link,
+    raw,
+    text,
+    underline,
+)
 from vitrine.pagination import ListSource, Paginator, nav_row
 from vitrine.ratelimit import _SWEEP_EVERY, RateLimiter
 from vitrine.screens import NOOP, Delivery
@@ -46,6 +56,31 @@ def test_v1_fallback_drops_unsupported_styles():
 
     assert spoiler("secret").render(1) == "secret"
     assert spoiler("secret").render(2) == "||secret||"
+
+
+@pytest.mark.parametrize(
+    ("node", "expected"),
+    [
+        # "__" always reads as underline, so "**" keeps underscore markers apart
+        (italic(underline("x")), "_**__x__**_"),
+        (underline(italic("x")), "__**_x_**__"),
+        (italic("a") + italic("b"), "_a_**_b_"),
+        (italic("a") + underline("b"), "_a_**__b__"),
+        (italic(""), "_**_"),
+        (text("a_") + italic("b"), r"a\__b_"),  # an escaped underscore is no marker
+        # a style inside itself is already on
+        (bold("a", bold("b")), "*ab*"),
+        (italic(link(italic("x"), "https://x.y")), "_[x](https://x.y)_"),
+        (Md().heading(bold("x")), "*x*"),
+    ],
+)
+def test_neighbouring_and_nested_styles(node, expected):
+    assert node.render(2) == expected
+
+
+def test_a_backslash_cannot_disable_the_escape_after_it():
+    assert escape(r"\*x\*", 2) == r"\\\*x\\\*"
+    assert escape(r"\*", 1) == r"\\*"  # V1 has no escape for the backslash itself
 
 
 # ------------------------------------------------------------------- args
