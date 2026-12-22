@@ -52,7 +52,10 @@ class ApiCall:
 
     @property
     def text(self) -> str | None:
-        """The message text or caption this call carried, if any."""
+        """The message text, rich message source or caption this call carried."""
+        rich = self.params.get("rich_message")
+        if isinstance(rich, dict):
+            return rich.get("html", rich.get("markdown"))
         value = self.params.get("text", self.params.get("caption"))
         if value is None and isinstance(self.params.get("media"), dict):
             value = self.params["media"].get("caption")
@@ -148,13 +151,17 @@ class FakeTelegram(BaseRequest):
             }
         if api == "sendMessage":
             return self._store(self._message(params, text=params.get("text")))
+        if api == "sendRichMessage":
+            return self._store(self._message(params, rich=True))
         if api in _MEDIA_SENDS:
             kind = _MEDIA_SENDS[api]
             return self._store(
                 self._message(params, media=kind, caption=params.get("caption"))
             )
         if api == "editMessageText":
-            return self._edit(params, text=params.get("text"))
+            return self._edit(
+                params, text=params.get("text"), rich="rich_message" in params
+            )
         if api == "editMessageMedia":
             media = params.get("media") or {}
             return self._edit(
@@ -192,6 +199,7 @@ class FakeTelegram(BaseRequest):
         text: str | None = None,
         media: str | None = None,
         caption: str | None = None,
+        rich: bool = False,
     ) -> dict[str, Any]:
         chat_id = int(params["chat_id"])
         message: dict[str, Any] = {
@@ -202,6 +210,8 @@ class FakeTelegram(BaseRequest):
         }
         if text is not None:
             message["text"] = text
+        if rich:  # Telegram answers with parsed blocks; the source is in the request
+            message["rich_message"] = {"blocks": []}
         if media is not None:
             message[media] = self._media(media)
             if caption is not None:

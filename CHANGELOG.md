@@ -4,6 +4,15 @@ Notable changes to vitrine. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- `Screen(rich=Rich(html=...))` sends Telegram rich messages (Bot API 10.1):
+  up to 32768 characters, with headings, lists, tables and formatting inside
+  code. Text and rich messages edit into each other in place, and
+  `vitrine.testing` understands both.
+
 ## [0.5.0] - 2026-10-28
 
 Conversations, dependency scopes and handler ordering reworked. Several

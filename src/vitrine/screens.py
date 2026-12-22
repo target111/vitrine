@@ -333,6 +333,41 @@ def _is_bad_file_id(exc: BadRequest) -> bool:
     )
 
 
+# --------------------------------------------------------------------------- rich
+
+
+@dataclass(frozen=True)
+class Rich:
+    """The body of a rich message: headings, lists, tables, long text.
+
+    Exactly one of ``html``/``markdown`` is set, in Telegram's *rich message*
+    dialects, which are not the ``parse_mode`` ones. Both are passed through
+    unescaped. ``detect_entities=False`` stops Telegram from turning bare
+    URLs, ``@names``, ``#tags`` and ``/commands`` in the text into links.
+    """
+
+    html: str | None = None
+    markdown: str | None = None
+    rtl: bool = False
+    detect_entities: bool = True
+
+    def __post_init__(self) -> None:
+        if (self.html is None) == (self.markdown is None):
+            raise ValueError("Rich needs exactly one of html or markdown")
+
+    def to_api(self) -> dict[str, Any]:
+        """The Bot API ``InputRichMessage`` object."""
+        body: dict[str, Any] = (
+            {"html": self.html} if self.html is not None else {"markdown": self.markdown}
+        )
+        if self.rtl:
+            body["is_rtl"] = True
+        if not self.detect_entities:
+            body["skip_entity_detection"] = True
+
+        return body
+
+
 # --------------------------------------------------------------------------- screen
 
 
@@ -347,8 +382,13 @@ class Screen:
     parse_mode: str | None = None
     link_preview: bool = False
     extra: dict[str, Any] = field(default_factory=dict)
+    rich: Rich | None = None
 
     def __post_init__(self) -> None:
+        if self.rich is not None and (
+            self.text is not None or self.media is not None or self.parse_mode is not None
+        ):
+            raise ValueError("a rich screen can't also have text, media or a parse_mode")
         if self.reply_keyboard is not None and build_markup(self.keyboard) is not None:
             raise ValueError(
                 "a message carries an inline keyboard or a reply keyboard, not both"
@@ -417,6 +457,8 @@ class Delivery:
         """Proactive send to any chat id (background workers use this)."""
         if screen.media is not None:
             return await self._send_media(chat_id, screen, **extra)
+        if screen.rich is not None:
+            return await self._send_rich(chat_id, screen.rich, screen, **extra)
 
         return await self._send_text(chat_id, screen, **extra)
 
@@ -473,17 +515,47 @@ class Delivery:
             **{**screen.extra, **extra},
         )
 
+    async def _send_rich(
+        self, chat_id: int, rich: Rich, screen: Screen, **extra: Any
+    ) -> Message:
+        # PTB 22.8 (Bot API 10.0) has no send_rich_message: call the endpoint raw
+        return await self.bot.do_api_request(
+            "sendRichMessage",
+            api_kwargs={
+                "chat_id": chat_id,
+                "rich_message": rich.to_api(),
+                "reply_markup": screen.reply_markup(),
+                **screen.extra,
+                **extra,
+            },
+            return_type=Message,
+        )
+
+    def _edit_text_kwargs(self, screen: Screen, extra: dict[str, Any]) -> dict[str, Any]:
+        kwargs = {**screen.extra, **extra}
+        if screen.rich is None:
+            return {
+                "link_preview_options": LinkPreviewOptions(
+                    is_disabled=not screen.link_preview
+                ),
+                **self._text_kwargs(screen),
+                **kwargs,
+            }
+
+        # editMessageText takes rich_message in place of text; PTB drops the None
+        api_kwargs = {
+            **(kwargs.pop("api_kwargs", None) or {}),
+            "rich_message": screen.rich.to_api(),
+        }
+        return {"text": None, "api_kwargs": api_kwargs, **kwargs}
+
     async def _edit_text(self, message: Message, screen: Screen, **extra: Any) -> Message:
         try:
             result = await self.bot.edit_message_text(
                 chat_id=message.chat_id,
                 message_id=message.message_id,
                 reply_markup=screen.markup(),
-                link_preview_options=LinkPreviewOptions(
-                    is_disabled=not screen.link_preview
-                ),
-                **self._text_kwargs(screen),
-                **{**screen.extra, **extra},
+                **self._edit_text_kwargs(screen, extra),
             )
         except BadRequest as exc:
             if _is_not_modified(exc):
